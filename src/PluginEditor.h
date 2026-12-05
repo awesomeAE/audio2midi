@@ -90,6 +90,7 @@ private:
                      playButton { TRANS ("Play") };
     juce::ComboBox modelBox, themeBox;
     int shownModel = -1; // the processor's model as modelBox last showed it
+    juce::StringArray shownInstruments; // the processor's instruments as instrumentsButton last showed them
     juce::ToggleButton alignButton { TRANS ("Align to beats") };
     juce::Slider mixSlider { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label positionLabel;

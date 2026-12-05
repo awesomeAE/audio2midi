@@ -6,7 +6,8 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
-class Audio2MidiProcessor final : public juce::AudioProcessor
+class Audio2MidiProcessor final : public juce::AudioProcessor,
+                                  private juce::AsyncUpdater
 {
 public:
     Audio2MidiProcessor();
@@ -63,12 +64,15 @@ public:
     bool isPreviewWaitingForHost() const;
     bool canPreviewMidi() const;
 
-    juce::StringArray instruments; // empty: let the model decide
+    juce::StringArray getInstruments() const;
+    void setInstruments (const juce::StringArray&); // empty: let the model decide
     std::atomic<int> model { a2m::modelNames().indexOf (a2m::defaultModel) }; // index into a2m::modelNames()
     std::atomic<bool> alignToBeats { false };
     std::atomic<float> previewMix { 0.5f }; // 0: source audio only, 1: MIDI only
 
 private:
+    void handleAsyncUpdate() override;
+    void applyState (const juce::MemoryBlock&);
     void record (const juce::AudioBuffer<float>&);
     void renderPreview (juce::AudioBuffer<float>&);
     void createSynth();
@@ -110,6 +114,8 @@ private:
     mutable juce::CriticalSection statusLock;
     a2m::Status status;
     juce::String resultName; // guarded by statusLock: names the part files of a restored result
+    juce::StringArray instruments; // guarded by statusLock
+    juce::MemoryBlock pendingState; // guarded by statusLock: a restore waiting for the message thread
     std::unique_ptr<a2m::TranscriptionJob> job; // declared last: destroyed (and joined) first
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Audio2MidiProcessor)

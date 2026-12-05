@@ -33,6 +33,7 @@ Audio2MidiProcessor::Audio2MidiProcessor()
 
 Audio2MidiProcessor::~Audio2MidiProcessor()
 {
+    cancelPendingUpdate();
     job.reset();
     stopRecording();
     transport.setSource (nullptr);
@@ -187,7 +188,6 @@ juce::AudioProcessorEditor* Audio2MidiProcessor::createEditor() { return new Aud
 void Audio2MidiProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement state ("Audio2MIDI");
-    state.setAttribute ("instruments", instruments.joinIntoString (","));
     state.setAttribute ("model", a2m::modelNames()[model]);
     state.setAttribute ("align", alignToBeats.load());
     state.setAttribute ("mix", previewMix.load());
@@ -195,6 +195,15 @@ void Audio2MidiProcessor::getStateInformation (juce::MemoryBlock& destData)
     {
         // Hosts may save from any thread.
         const juce::ScopedLock sl (statusLock);
+
+        // A restore still waiting for the message thread is the current state.
+        if (! pendingState.isEmpty())
+        {
+            destData = pendingState;
+            return;
+        }
+
+        state.setAttribute ("instruments", instruments.joinIntoString (","));
         state.setAttribute ("source", source.getFullPathName());
 
         if (status.stage == a2m::Status::Stage::done && ! status.parts.empty())
@@ -211,7 +220,49 @@ void Audio2MidiProcessor::getStateInformation (juce::MemoryBlock& destData)
 
 void Audio2MidiProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    const auto state = getXmlFromBinary (data, sizeInBytes);
+    // Restoring replaces the source, the preview and the job, which belong to the message
+    // thread, but some hosts restore from another thread.
+    if (juce::MessageManager::existsAndIsCurrentThread())
+    {
+        cancelPendingUpdate();
+
+        {
+            const juce::ScopedLock sl (statusLock);
+            pendingState.reset();
+        }
+
+        applyState (juce::MemoryBlock (data, (size_t) sizeInBytes));
+        return;
+    }
+
+    {
+        const juce::ScopedLock sl (statusLock);
+        pendingState.replaceAll (data, (size_t) sizeInBytes);
+    }
+
+    triggerAsyncUpdate();
+}
+
+void Audio2MidiProcessor::handleAsyncUpdate()
+{
+    juce::MemoryBlock state;
+
+    {
+        const juce::ScopedLock sl (statusLock);
+        state = pendingState;
+    }
+
+    applyState (state);
+    const juce::ScopedLock sl (statusLock);
+
+    // A newer restore that arrived meanwhile has triggered another update.
+    if (pendingState == state)
+        pendingState.reset();
+}
+
+void Audio2MidiProcessor::applyState (const juce::MemoryBlock& data)
+{
+    const auto state = getXmlFromBinary (data.getData(), (int) data.getSize());
 
     if (state == nullptr || ! state->hasTagName ("Audio2MIDI"))
         return;
@@ -224,14 +275,15 @@ void Audio2MidiProcessor::setStateInformation (const void* data, int sizeInBytes
         if (a2m::instrumentNames().contains (name))
             restored.add (name);
 
-    instruments = restored;
+    setInstruments (restored);
     const auto restoredModel = a2m::modelNames().indexOf (state->getStringAttribute ("model", a2m::defaultModel));
     model = restoredModel >= 0 ? restoredModel : a2m::modelNames().indexOf (a2m::defaultModel);
     alignToBeats = state->getBoolAttribute ("align");
     previewMix = juce::jlimit (0.0f, 1.0f, (float) state->getDoubleAttribute ("mix", 0.5));
 
-    if (const auto path = state->getStringAttribute ("source"); juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile())
-        setSource (juce::File (path));
+    // A missing take or file clears the source, so the result never sits next to unrelated audio.
+    const auto path = state->getStringAttribute ("source");
+    setSource (juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile() ? juce::File (path) : juce::File());
 
     // The result travels with the project; its part files are written again, since the
     // previous session's temporary folder is gone.
@@ -296,12 +348,21 @@ bool Audio2MidiProcessor::startRecording()
     const auto sampleRate = getSampleRate();
     const auto channels = getTotalNumInputChannels();
 
-    if (sampleRate <= 0 || channels == 0 || ! workDir.createDirectory())
+    if (sampleRate <= 0 || channels == 0)
+        return false;
+
+    // Takes outlive the plug-in, whose temporary folder goes with it: a project restores the take by its path.
+    auto folder = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Audio2MIDI");
+
+    if (folder.createDirectory().failed())
+        folder = workDir; // e.g. a sandboxed host
+
+    if (folder.createDirectory().failed())
         return false;
 
     stopRecording();
     stopPreview();
-    recordingFile = workDir.getChildFile ("Recording " + juce::Time::getCurrentTime().formatted ("%H-%M-%S") + ".wav");
+    recordingFile = folder.getNonexistentChildFile ("Recording " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"), ".wav", false);
     std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::FileOutputStream> (recordingFile);
 
     if (static_cast<juce::FileOutputStream*> (out.get())->failedToOpen())
@@ -324,7 +385,7 @@ bool Audio2MidiProcessor::startRecording()
     const juce::SpinLock::ScopedLockType sl (recorderLock);
     activeRecorder = recorder.get();
     recordingChannels = channels;
-    recordingLimit = maxRecordingBytes / (channels * 2);
+    recordingLimit = (maxRecordingBytes - 4096) / (channels * 2); // leaves room for the WAV header
     return true;
 }
 
@@ -375,7 +436,7 @@ void Audio2MidiProcessor::transcribe()
         resultName = source.getFileNameWithoutExtension();
     }
 
-    job = std::make_unique<a2m::TranscriptionJob> (*engine, source, instruments, a2m::modelNames()[model], clientId,
+    job = std::make_unique<a2m::TranscriptionJob> (*engine, source, getInstruments(), a2m::modelNames()[model], clientId,
                                                    workDir.getChildFile (juce::Uuid().toString()),
                                                    [this] (const a2m::Status& update)
                                                    {
@@ -383,6 +444,18 @@ void Audio2MidiProcessor::transcribe()
                                                        status = update;
                                                    });
     job->startThread();
+}
+
+juce::StringArray Audio2MidiProcessor::getInstruments() const
+{
+    const juce::ScopedLock sl (statusLock);
+    return instruments;
+}
+
+void Audio2MidiProcessor::setInstruments (const juce::StringArray& names)
+{
+    const juce::ScopedLock sl (statusLock);
+    instruments = names;
 }
 
 a2m::Status Audio2MidiProcessor::getStatus() const
@@ -425,6 +498,8 @@ void Audio2MidiProcessor::setPreviewMidi (const juce::File& file)
     {
         const juce::SpinLock::ScopedLockType sl (previewLock);
         playingSequence.swapWith (loaded);
+        // Seek in the same lock: a block in between would play the new part from the old part's index.
+        seekTarget = previewSeconds.load();
     }
 
     updatePreviewLength();

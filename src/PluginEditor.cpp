@@ -341,7 +341,8 @@ void Audio2MidiEditor::resized()
 
 bool Audio2MidiEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    return files.size() == 1 && ! audioProcessor.isRecording() && juce::File (files[0]).hasFileExtension (audioExtensions);
+    // A drop replaces the source, which would cancel a running transcription.
+    return files.size() == 1 && ! audioProcessor.isRecording() && ! isBusy (status) && juce::File (files[0]).hasFileExtension (audioExtensions);
 }
 
 void Audio2MidiEditor::fileDragEnter (const juce::StringArray&, int, int)
@@ -458,6 +459,9 @@ void Audio2MidiEditor::timerCallback()
     if (audioProcessor.model != shownModel)
         modelBox.setSelectedItemIndex (shownModel = audioProcessor.model, juce::dontSendNotification);
 
+    if (audioProcessor.getInstruments() != shownInstruments)
+        refreshInstrumentButton();
+
     transcribeButton.setButtonText (busy ? TRANS ("Cancel") : TRANS ("Transcribe"));
     transcribeButton.setEnabled (busy || (! recording && hasSource));
     revealButton.setEnabled (! status.parts.empty());
@@ -541,21 +545,25 @@ void Audio2MidiEditor::toggleRecording()
 void Audio2MidiEditor::showInstrumentMenu()
 {
     juce::PopupMenu menu;
-    menu.addItem (TRANS ("Detect automatically"), true, audioProcessor.instruments.isEmpty(), [this]
+    const auto selected = audioProcessor.getInstruments();
+    menu.addItem (TRANS ("Detect automatically"), true, selected.isEmpty(), [this]
     {
-        audioProcessor.instruments.clear();
+        audioProcessor.setInstruments ({});
         refreshInstrumentButton();
     });
     menu.addSeparator();
 
     for (const auto& name : a2m::instrumentNames())
-        menu.addItem (displayName (name), true, audioProcessor.instruments.contains (name), [this, name]
+        menu.addItem (displayName (name), true, selected.contains (name), [this, name]
         {
-            if (audioProcessor.instruments.contains (name))
-                audioProcessor.instruments.removeString (name);
-            else
-                audioProcessor.instruments.add (name);
+            auto instruments = audioProcessor.getInstruments();
 
+            if (instruments.contains (name))
+                instruments.removeString (name);
+            else
+                instruments.add (name);
+
+            audioProcessor.setInstruments (instruments);
             refreshInstrumentButton();
             showInstrumentMenu(); // reopen so several instruments can be picked in a row
         });
@@ -565,7 +573,7 @@ void Audio2MidiEditor::showInstrumentMenu()
 
 void Audio2MidiEditor::refreshInstrumentButton()
 {
-    const auto& selected = audioProcessor.instruments;
+    const auto selected = shownInstruments = audioProcessor.getInstruments();
     instrumentsButton.setButtonText (selected.isEmpty()   ? TRANS ("Instruments: auto")
                                    : selected.size() == 1 ? TRANS ("Instruments: %name%").replace ("%name%", displayName (selected[0]))
                                                           : TRANS ("Instruments: %count% selected").replace ("%count%", juce::String (selected.size())));

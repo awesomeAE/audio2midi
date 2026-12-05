@@ -102,7 +102,7 @@ packaging/macos/build-pkg.sh build/Audio2Midi_artefacts/Release 1.0.0 Audio2MIDI
 - No AAX, so no Pro Tools.
 - Windows builds from source but is untested. The engine runs PyTorch on the CPU there, the MIDI preview is silent, and the engine outlives a crashed DAW.
 - Release binaries are not signed or notarized.
-- Recordings stay in a temporary folder. The transcription is saved with the project, a recorded take is not.
+- Recordings are kept in `~/Music/Audio2MIDI`, so a project finds its take again when reopened. Delete old takes there yourself.
 
 ## License
 

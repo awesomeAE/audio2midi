@@ -131,6 +131,8 @@ public:
 private:
     juce::Result transcribe (StreamState&);
     juce::Result align (const StreamState&, juce::MemoryBlock& aligned);
+    /** Makes `stream` the one the destructor cancels; false when the job is already cancelled. */
+    bool setActiveStream (juce::WebInputStream*);
     void publish (Status);
     void publish (Status::Stage, const juce::String& message, double progress, int notes = 0);
 

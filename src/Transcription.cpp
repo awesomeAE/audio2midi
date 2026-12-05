@@ -342,18 +342,23 @@ juce::Result Engine::launch (juce::Thread& caller, const juce::String& model, co
                                                "python", "-I", "-X", "utf8", "-c", "import sys; print(sys.executable)" }))
         return fail (TRANS ("Could not run %path%").replace ("%path%", uvx.getFullPathName()));
 
+    // Drained while it runs: a full pipe would block the installer until the user cancels.
+    juce::String installOutput;
+    std::thread drain ([&] { installOutput = installer.readAllProcessOutput(); });
+
     while (installer.isRunning())
     {
         if (caller.threadShouldExit())
         {
             installer.kill();
+            drain.join();
             return fail (TRANS ("Cancelled."));
         }
 
         installer.waitForProcessToFinish (200);
     }
 
-    const auto installOutput = installer.readAllProcessOutput();
+    drain.join();
     juce::File python;
 
     for (const auto& line : juce::StringArray::fromLines (installOutput))
@@ -514,16 +519,10 @@ juce::Result TranscriptionJob::transcribe (StreamState& state)
     // Long, dense recordings can go minutes between events on a slow machine.
     stream.withConnectionTimeout (10 * 60 * 1000).withExtraHeaders ("X-Client-Id: " + clientId);
 
-    {
-        const juce::ScopedLock sl (streamLock);
+    if (! setActiveStream (&stream))
+        return fail (TRANS ("Cancelled."));
 
-        if (threadShouldExit())
-            return fail (TRANS ("Cancelled."));
-
-        activeStream = &stream;
-    }
-
-    const juce::ScopeGuard forget { [this] { const juce::ScopedLock sl (streamLock); activeStream = nullptr; } };
+    const juce::ScopeGuard forget { [this] { setActiveStream (nullptr); } };
 
     if (! stream.connect (nullptr))
         return fail (TRANS ("Could not reach the transcription engine."));
@@ -564,17 +563,23 @@ juce::Result TranscriptionJob::transcribe (StreamState& state)
 
 juce::Result TranscriptionJob::align (const StreamState& state, juce::MemoryBlock& aligned)
 {
-    int status = 0;
-    const auto stream = Engine::url ("/export")
-                            .withPOSTData (alignRequest (state.notes, state.beatGrid))
-                            .createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
-                                                    .withExtraHeaders ("Content-Type: application/json")
-                                                    .withConnectionTimeoutMs (60 * 1000)
-                                                    .withStatusCode (&status));
-    if (stream == nullptr)
+    juce::WebInputStream stream (Engine::url ("/export").withPOSTData (alignRequest (state.notes, state.beatGrid)), true);
+    stream.withConnectionTimeout (60 * 1000).withExtraHeaders ("Content-Type: application/json");
+
+    // Cancellable like the transcription: a job the destructor gives up on never releases the engine.
+    if (! setActiveStream (&stream))
+        return fail (TRANS ("Cancelled."));
+
+    const juce::ScopeGuard forget { [this] { setActiveStream (nullptr); } };
+
+    if (! stream.connect (nullptr))
         return fail (TRANS ("Could not reach the transcription engine to align the notes."));
 
-    stream->readIntoMemoryBlock (aligned);
+    const auto status = stream.getStatusCode();
+    stream.readIntoMemoryBlock (aligned);
+
+    if (threadShouldExit())
+        return fail (TRANS ("Cancelled."));
 
     if (status != 200)
     {
@@ -584,6 +589,17 @@ juce::Result TranscriptionJob::align (const StreamState& state, juce::MemoryBloc
     }
 
     return juce::Result::ok();
+}
+
+bool TranscriptionJob::setActiveStream (juce::WebInputStream* stream)
+{
+    const juce::ScopedLock sl (streamLock);
+
+    if (stream != nullptr && threadShouldExit())
+        return false;
+
+    activeStream = stream;
+    return true;
 }
 
 void TranscriptionJob::publish (Status status) { onUpdate (status); }

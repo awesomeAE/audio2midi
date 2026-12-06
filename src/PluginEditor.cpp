@@ -39,6 +39,24 @@ PianoRoll::PianoRoll (Audio2MidiProcessor& p) : processor (p)
     setOpaque (true); // a moving playhead then never repaints the editor behind it
 }
 
+void PianoRoll::setNotes (std::shared_ptr<const std::vector<a2m::Note>> newNotes)
+{
+    notes = std::move (newNotes);
+    low = 127;
+    high = 0;
+    lastNote = 0.0;
+
+    if (notes != nullptr)
+        for (const auto& note : *notes)
+        {
+            low = juce::jmin (low, note.pitch);
+            high = juce::jmax (high, note.pitch);
+            lastNote = juce::jmax (lastNote, note.start, note.end);
+        }
+
+    repaint();
+}
+
 void PianoRoll::paint (juce::Graphics& g)
 {
     const auto text = getLookAndFeel().findColour (juce::Label::textColourId);
@@ -47,16 +65,7 @@ void PianoRoll::paint (juce::Graphics& g)
     g.setColour (text.withAlpha (0.05f));
     g.fillRoundedRectangle (bounds, 6.0f);
 
-    const auto& sequence = processor.getPreviewSequence();
-    const auto length = processor.getPreviewLength();
-    int low = 127, high = 0;
-
-    for (const auto* event : sequence)
-        if (event->message.isNoteOn())
-        {
-            low = juce::jmin (low, event->message.getNoteNumber());
-            high = juce::jmax (high, event->message.getNoteNumber());
-        }
+    const auto length = span();
 
     if (length <= 0.0 || low > high)
     {
@@ -69,18 +78,14 @@ void PianoRoll::paint (juce::Graphics& g)
         const auto area = bounds.reduced (0.0f, 4.0f);
         const auto rowHeight = area.getHeight() / (float) (high - low + 1);
         const auto secondsToX = [&] (double seconds) { return area.getX() + (float) (seconds / length) * area.getWidth(); };
+        auto channel = 0;
 
-        for (const auto* event : sequence)
+        for (const auto& note : *notes)
         {
-            const auto& note = event->message;
-
-            if (! note.isNoteOn())
-                continue;
-
-            const auto start = note.getTimeStamp();
-            const auto end = event->noteOffObject != nullptr ? event->noteOffObject->message.getTimeStamp() : start + 0.1;
-            const auto x = secondsToX (start);
-            const juce::Rectangle<float> rect (x, area.getY() + rowHeight * (float) (high - note.getNoteNumber()),
+            // A note the stream has not closed yet is drawn short.
+            const auto end = note.end > note.start ? note.end : note.start + 0.1;
+            const auto x = secondsToX (note.start);
+            const juce::Rectangle<float> rect (x, area.getY() + rowHeight * (float) (high - note.pitch),
                                                juce::jmax (1.5f, secondsToX (end) - x), juce::jmax (1.0f, rowHeight - 0.5f));
 
             // While playing only the playhead's strip is repainted, which few notes touch.
@@ -88,8 +93,10 @@ void PianoRoll::paint (juce::Graphics& g)
                 continue;
 
             // One colour per MIDI channel, which the engine assigns per instrument.
-            g.setColour (juce::Colour::fromHSV (std::fmod (0.58f + 0.17f * (float) note.getChannel(), 1.0f),
-                                                pastelNotes ? 0.38f : 0.55f, pastelNotes ? 0.92f : 0.9f, 0.9f));
+            if (std::exchange (channel, note.channel) != note.channel)
+                g.setColour (juce::Colour::fromHSV (std::fmod (0.58f + 0.17f * (float) channel, 1.0f),
+                                                    pastelNotes ? 0.38f : 0.55f, pastelNotes ? 0.92f : 0.9f, 0.9f));
+
             g.fillRect (rect);
         }
     }
@@ -108,7 +115,7 @@ juce::Rectangle<float> PianoRoll::playheadBounds() const
 
 void PianoRoll::repaintPlayhead()
 {
-    const auto length = processor.getPreviewLength();
+    const auto length = span();
     const auto now = length > 0.0 ? processor.getPreviewPosition() / length : 0.0;
 
     if (juce::exactlyEqual (now, playhead))
@@ -136,7 +143,7 @@ bool PianoRoll::keyPressed (const juce::KeyPress& key)
 
 void PianoRoll::seekTo (float x)
 {
-    processor.seekPreview (juce::jlimit (0.0f, 1.0f, x / (float) getWidth()) * processor.getPreviewLength());
+    processor.seekPreview (juce::jlimit (0.0f, 1.0f, x / (float) getWidth()) * span());
     repaintPlayhead();
 }
 
@@ -429,7 +436,7 @@ void Audio2MidiEditor::previewSelectedPart()
 {
     const auto row = partsList.getSelectedRow();
     audioProcessor.setPreviewMidi (juce::isPositiveAndBelow (row, (int) status.parts.size()) ? status.parts[(size_t) row].file : juce::File());
-    pianoRoll.repaint();
+    pianoRoll.setNotes (audioProcessor.getPreviewNotes());
 }
 
 void Audio2MidiEditor::timerCallback()
@@ -505,9 +512,13 @@ void Audio2MidiEditor::timerCallback()
 
         previewSelectedPart();
     }
+    else if (previous.stage == a2m::Status::Stage::transcribing && status.stage != previous.stage)
+    {
+        previewSelectedPart(); // cancelled or failed: the notes drawn so far are no result
+    }
 
-    if (previous.stage != status.stage)
-        pianoRoll.repaint();
+    if (status.stage == a2m::Status::Stage::transcribing && status.liveNotes != nullptr && status.liveNotes != previous.liveNotes)
+        pianoRoll.setNotes (status.liveNotes);
 
     pianoRoll.repaintPlayhead();
 

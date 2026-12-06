@@ -30,6 +30,7 @@ struct Note
     juce::String instrument;
     int pitch = 0;
     double start = 0.0, end = -1.0; // end stays negative until the stream closes the note
+    int channel = 1;                // the instrument's MIDI channel in the finished file: 10 for drums
 };
 
 struct Status
@@ -40,6 +41,7 @@ struct Status
     juce::String message;
     double progress = 0.0; // 0..1 while transcribing, -1 while the engine starts
     int notes = 0;
+    std::shared_ptr<const std::vector<Note>> liveNotes; // while transcribing: a snapshot of the notes streamed so far
     std::vector<Part> parts;        // when done: all parts first, then one per instrument
     std::vector<Part> alignedParts; // the same, snapped to the beat grid; empty when that failed
     juce::String alignError;        // why alignedParts is empty
@@ -59,6 +61,14 @@ struct PartData
     keeps the conductor track so it lands on the DAW's grid. Empty when no notes were found. */
 std::vector<PartData> splitParts (const juce::MemoryBlock& midi);
 
+/** The notes of a MIDI file, named the way the stream names them: each track's name with
+    underscores is the instrument. Times are the file's timestamps, so convert them to seconds first. */
+std::vector<Note> midiNotes (const juce::MidiFile& file);
+
+/** Seconds every note of an engine MIDI file sits later than in the audio. The engine delays the
+    music until its first downbeat falls on a bar line and records by how much in a marker. */
+double barOffset (const juce::MidiFile& file);
+
 /** Writes splitParts (midi) into `dir` as "<baseName> - <part>.mid", appending one Part per file. */
 juce::Result writeParts (const juce::MemoryBlock& midi, const juce::File& dir, const juce::String& baseName, std::vector<Part>& parts);
 
@@ -73,6 +83,7 @@ juce::String alignRequest (const std::vector<Note>& notes, const juce::var& beat
 struct StreamState
 {
     std::vector<Note> notes; // indexed by the stream's note index
+    juce::StringArray instruments; // all but drums, in order of first appearance
     int completedChunks = 0;
     int totalChunks = 0;
     std::optional<juce::MemoryBlock> midi; // set by the final "transcription_complete" event

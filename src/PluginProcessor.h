@@ -53,7 +53,7 @@ public:
 
     // Preview, message thread only. It plays through the plugin's output, replacing the input.
     void setPreviewMidi (const juce::File&);
-    const juce::MidiMessageSequence& getPreviewSequence() const { return sequence; } // timestamps in seconds
+    std::shared_ptr<const std::vector<a2m::Note>> getPreviewNotes() const { return previewNotes; } // times in seconds
     void startPreview();
     void stopPreview();
     bool isPreviewing() const { return previewPlaying; }
@@ -98,7 +98,8 @@ private:
     std::unique_ptr<juce::AudioFormatReaderSource> sourceReader;
     double sourceSeconds = 0.0;
     juce::AudioTransportSource transport;
-    juce::MidiMessageSequence sequence;
+    std::shared_ptr<const std::vector<a2m::Note>> previewNotes; // what setPreviewMidi() loaded, for the piano roll
+    double midiSeconds = 0.0;                                    // and where its last event ends
     juce::SpinLock previewLock; // the audio thread only ever try-locks it
     std::unique_ptr<juce::AudioPluginInstance> synth; // assigned under previewLock
     juce::MidiMessageSequence playingSequence;        // guarded by previewLock

@@ -4,7 +4,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-/** The preview's notes over time; click or use the arrow keys to move the playhead. */
+/** Notes over time, live while they are transcribed; click or use the arrow keys to move the playhead. */
 class PianoRoll final : public juce::Component
 {
 public:
@@ -15,6 +15,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     bool keyPressed (const juce::KeyPress&) override;
 
+    void setNotes (std::shared_ptr<const std::vector<a2m::Note>>); // times in seconds
     /** Moves the drawn playhead to the preview position, repainting only its old and new strip. */
     void repaintPlayhead();
 
@@ -23,8 +24,14 @@ public:
 private:
     void seekTo (float x);
     juce::Rectangle<float> playheadBounds() const;
+    /** The seconds the roll's width stands for: the preview, or the notes streamed so far when they
+        run past the audio (or its length is unknown), so nothing rescales when the result arrives. */
+    double span() const { return juce::jmax (processor.getPreviewLength(), lastNote); }
 
     Audio2MidiProcessor& processor;
+    std::shared_ptr<const std::vector<a2m::Note>> notes;
+    int low = 127, high = 0; // the pitch range of `notes`
+    double lastNote = 0.0;   // where the last of them starts or ends
     double playhead = 0.0; // 0..1 across the roll, as drawn; only repaintPlayhead() moves it
 };
 

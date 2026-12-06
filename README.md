@@ -76,7 +76,7 @@ JUCE 9.0.5 is fetched by CMake. The VST3 and AU are copied to `~/Library/Audio/P
 2. Drop an audio file (wav, aiff, flac, mp3, ogg) on the plugin, use **Choose file**, or press **Record** and play the track.
 3. Optional: limit **Instruments** to the parts you expect. The default detects them automatically.
    Pick the **model** size: **Medium** is the default, **Small** is faster, **Large** is more accurate but slower and needs more memory. Each size downloads its weights on first use.
-4. Press **Transcribe**. The first run takes a few minutes while the engine and weights download.
+4. Press **Transcribe**. The notes appear in the piano roll while the song is transcribed. The first run takes a few minutes while the engine and weights download.
 5. Select a part and press **Play** to hear it. The preview plays through the track: the slider mixes the original audio with the MIDI, played by macOS's built-in General MIDI sounds. Click the piano roll to jump. Some DAWs, such as Logic Pro, only run a track's plugins while the transport plays; the plugin tells you when that is the case.
 6. Turn on **Align to beats** to snap every note to the detected beat grid. Leave it off to keep the performance as played.
 7. Drag **All parts** or a single instrument into your DAW. **Show files** opens the MIDI files.
@@ -84,7 +84,7 @@ JUCE 9.0.5 is fetched by CMake. The VST3 and AU are copied to `~/Library/Audio/P
 
 The plugin shows its interface in your macOS system language: English, German, Spanish or French. Other languages fall back to English.
 
-The MIDI files carry the detected tempo and meter, so they land on the grid. The result is saved with your project and comes back when you reopen it.
+The MIDI files carry the detected tempo and meter, so they land on the grid. To put the first downbeat on a bar line, the engine starts the MIDI later than the audio, usually by less than a bar. The plugin's preview compensates for that, so it plays in time with the audio. The result is saved with your project and comes back when you reopen it.
 
 ## Test
 

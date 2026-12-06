@@ -30,6 +30,7 @@ juce::MemoryBlock engineStyleMidi()
     juce::MidiMessageSequence conductor, bass, drums, silent;
     conductor.addEvent (juce::MidiMessage::tempoMetaEvent (500000));
     conductor.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4));
+    conductor.addEvent (juce::MidiMessage::textMetaEvent (6, "muscriptor:bar_offset=0.2500"));
 
     bass.addEvent (juce::MidiMessage::textMetaEvent (3, "electric bass"));
     drums.addEvent (juce::MidiMessage::textMetaEvent (3, "drums"));
@@ -93,6 +94,23 @@ struct SplitPartsTest final : juce::UnitTest
 
         expect (onsets == juce::Array<double> { 0.0, 480.0 });
 
+        beginTest ("the piano roll's notes carry the stream's instrument names and times in seconds");
+        auto all = readMidi (source);
+        all.convertTimestampTicksToSeconds();
+        const auto notes = a2m::midiNotes (all);
+        expectEquals ((int) notes.size(), 5);
+        expectEquals (notes[1].instrument, juce::String ("electric_bass"));
+        expectEquals (notes[1].pitch, 41);
+        expectWithinAbsoluteError (notes[1].start, 0.5, 1.0e-9);
+        expectWithinAbsoluteError (notes[1].end, 0.75, 1.0e-9);
+        expectEquals (notes[1].channel, 2);
+        expectEquals (notes[4].instrument, juce::String ("drums"));
+        expectEquals (notes[4].channel, 10);
+
+        beginTest ("the bar offset is read from the engine's marker");
+        expectEquals (a2m::barOffset (all), 0.25);
+        expectEquals (a2m::barOffset (juce::MidiFile()), 0.0);
+
         beginTest ("unreadable or note-free input gives no parts");
         expect (a2m::splitParts (juce::MemoryBlock ("nope", 4)).empty());
 
@@ -127,6 +145,8 @@ struct StreamTest final : juce::UnitTest
         expectEquals (state.notes[0].end, 0.16);
         expectEquals (state.notes[1].pitch, 30);
         expect (state.notes[1].end < 0.0);
+        expectEquals (state.notes[0].channel, 10);
+        expectEquals (state.notes[1].channel, 1);
         expect (! state.midi.has_value());
 
         const auto midi = engineStyleMidi();
@@ -169,6 +189,7 @@ int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, 
     juce::CriticalSection lock;
     juce::WaitableEvent finished;
     a2m::Status last;
+    std::shared_ptr<const std::vector<a2m::Note>> live; // what the piano roll drew last while the notes streamed in
     const auto started = juce::Time::getMillisecondCounterHiRes();
 
     {
@@ -181,6 +202,9 @@ int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, 
                           << status.message << std::endl;
 
             last = status;
+
+            if (status.liveNotes != nullptr)
+                live = status.liveNotes;
 
             if (status.stage == a2m::Status::Stage::done || status.stage == a2m::Status::Stage::failed)
                 finished.signal();
@@ -210,6 +234,32 @@ int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, 
         std::cout << "  " << part.name << ": " << part.notes << " notes -> " << part.file.getFullPathName()
                   << (notes == part.notes ? "" : "  (MISMATCH: file has " + juce::String (notes) + ")") << std::endl;
     }
+
+    // The roll must not jump or recolour when the result replaces the streamed notes: same notes,
+    // same channel per instrument and, with the file's bar offset removed, onsets apart by no more
+    // than the onset delay the file has taken out.
+    auto result = readMidi (last.midi);
+    const auto offset = a2m::barOffset (result);
+    result.convertTimestampTicksToSeconds();
+    auto final = a2m::midiNotes (result);
+    auto streamed = live != nullptr ? *live : std::vector<a2m::Note>();
+    const auto byOnset = [] (const a2m::Note& a, const a2m::Note& b) { return a.start < b.start; };
+    std::sort (final.begin(), final.end(), byOnset);
+    std::sort (streamed.begin(), streamed.end(), byOnset);
+    auto shift = 0.0;
+
+    for (size_t i = 0; i < juce::jmin (final.size(), streamed.size()); ++i)
+        shift = juce::jmax (shift, std::abs (final[i].start - offset - streamed[i].start));
+
+    const auto channelOf = [] (const std::vector<a2m::Note>& notes, const juce::String& instrument)
+    {
+        const auto found = std::find_if (notes.begin(), notes.end(), [&] (const a2m::Note& note) { return note.instrument == instrument; });
+        return found != notes.end() ? found->channel : 0;
+    };
+    const auto sameChannels = std::all_of (final.begin(), final.end(), [&] (const a2m::Note& note) { return channelOf (streamed, note.instrument) == note.channel; });
+    ok = ok && streamed.size() == final.size() && shift < 0.1 && sameChannels;
+    std::cout << "  live: " << streamed.size() << " notes streamed, " << final.size() << " in the result, " << juce::String (offset, 3)
+              << " s later than the audio, onsets within " << juce::roundToInt (shift * 1000.0) << " ms" << (sameChannels ? "" : "  (CHANNELS DIFFER)") << std::endl;
 
     // Aligned onsets must sit on a beat subdivision: a sixteenth or a triplet eighth of the quarter note.
     if (last.alignedParts.empty())

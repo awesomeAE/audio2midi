@@ -472,12 +472,22 @@ a2m::Status Audio2MidiProcessor::getStatus() const
 void Audio2MidiProcessor::setPreviewMidi (const juce::File& file)
 {
     juce::MidiMessageSequence loaded;
+    auto notes = std::make_shared<std::vector<a2m::Note>>();
     juce::FileInputStream in (file);
     juce::MidiFile midi;
 
     if (in.openedOk() && midi.readFrom (in))
     {
         midi.convertTimestampTicksToSeconds();
+        *notes = a2m::midiNotes (midi);
+        // The preview runs on the audio's clock, which the file is late against.
+        const auto offset = a2m::barOffset (midi);
+
+        for (auto& note : *notes)
+        {
+            note.start -= offset;
+            note.end -= offset;
+        }
 
         for (int track = 0; track < midi.getNumTracks(); ++track)
             loaded.addSequence (*midi.getTrack (track), 0.0);
@@ -487,13 +497,15 @@ void Audio2MidiProcessor::setPreviewMidi (const juce::File& file)
             if (loaded.getEventPointer (i)->message.isMetaEvent())
                 loaded.deleteEvent (i, false);
 
+        loaded.addTimeToMessages (-offset);
         loaded.updateMatchedPairs();
     }
 
     if (loaded.getNumEvents() > 0 && synth == nullptr)
         createSynth();
 
-    sequence = loaded;
+    previewNotes = std::move (notes);
+    midiSeconds = loaded.getEndTime();
 
     {
         const juce::SpinLock::ScopedLockType sl (previewLock);
@@ -565,7 +577,7 @@ bool Audio2MidiProcessor::isPreviewWaitingForHost() const
 
 void Audio2MidiProcessor::updatePreviewLength()
 {
-    previewLength = juce::jmax (sourceSeconds, sequence.getEndTime());
+    previewLength = juce::jmax (sourceSeconds, midiSeconds);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new Audio2MidiProcessor(); }

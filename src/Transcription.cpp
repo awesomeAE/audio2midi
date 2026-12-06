@@ -116,6 +116,43 @@ std::vector<PartData> splitParts (const juce::MemoryBlock& midi)
     return parts;
 }
 
+std::vector<Note> midiNotes (const juce::MidiFile& file)
+{
+    std::vector<Note> notes;
+
+    for (int i = 0; i < file.getNumTracks(); ++i)
+    {
+        juce::String instrument;
+
+        for (const auto* event : *file.getTrack (i))
+        {
+            const auto& message = event->message;
+
+            if (message.isTrackNameEvent())
+                instrument = message.getTextFromTextMetaEvent().trim().toLowerCase().replaceCharacter (' ', '_');
+            else if (message.isNoteOn())
+                notes.push_back ({ instrument, message.getNoteNumber(), message.getTimeStamp(),
+                                   event->noteOffObject != nullptr ? event->noteOffObject->message.getTimeStamp() : -1.0,
+                                   message.getChannel() });
+        }
+    }
+
+    return notes;
+}
+
+double barOffset (const juce::MidiFile& file)
+{
+    const juce::String marker ("muscriptor:bar_offset=");
+
+    if (file.getNumTracks() > 0)
+        for (const auto* event : *file.getTrack (0))
+            if (const auto& message = event->message; message.isTextMetaEvent() && message.getMetaEventType() == 6)
+                if (const auto text = message.getTextFromTextMetaEvent(); text.startsWith (marker))
+                    return text.fromFirstOccurrenceOf (marker, false, false).getDoubleValue();
+
+    return 0.0;
+}
+
 juce::Result writeParts (const juce::MemoryBlock& midi, const juce::File& dir, const juce::String& baseName, std::vector<Part>& parts)
 {
     if (! dir.createDirectory())
@@ -215,8 +252,22 @@ void handleStreamLine (const juce::String& line, StreamState& state)
     if (type == "start")
     {
         // The engine numbers notes from 0 in stream order.
-        if (static_cast<int> (event["index"]) == (int) state.notes.size())
-            state.notes.push_back ({ event["instrument"].toString(), static_cast<int> (event["pitch"]), static_cast<double> (event["start_time"]) });
+        if (static_cast<int> (event["index"]) != (int) state.notes.size())
+            return;
+
+        // The channel the finished file will use, so a note keeps its colour when the result
+        // replaces the stream: 1-9 and 11-16 in order of first appearance, 10 for drums.
+        const auto instrument = event["instrument"].toString();
+        auto channel = 10;
+
+        if (instrument != "drums")
+        {
+            state.instruments.addIfNotAlreadyThere (instrument);
+            const auto rank = state.instruments.indexOf (instrument);
+            channel = juce::jmin (16, rank < 9 ? rank + 1 : rank + 2);
+        }
+
+        state.notes.push_back ({ instrument, static_cast<int> (event["pitch"]), static_cast<double> (event["start_time"]), -1.0, channel });
     }
     else if (type == "end")
     {
@@ -537,20 +588,36 @@ juce::Result TranscriptionJob::transcribe (StreamState& state)
         return fail (TRANS ("The engine rejected the audio (HTTP %status%):").replace ("%status%", juce::String (status)) + " " + (detail.isNotEmpty() ? detail : body));
     }
 
-    auto reportedNotes = -1, reportedChunks = -1;
+    auto reportedChunks = -1;
+    juce::uint32 reported = 0;
+
+    const auto report = [&]
+    {
+        reportedChunks = state.completedChunks;
+        reported = juce::Time::getMillisecondCounter();
+        Status status;
+        status.stage = Status::Stage::transcribing;
+        status.message = TRANS ("Transcribing");
+        status.progress = state.totalChunks > 0 ? (double) state.completedChunks / state.totalChunks : 0.0;
+        status.notes = (int) state.notes.size();
+        // A copy: later "end" events still change notes the editor would be drawing.
+        status.liveNotes = std::make_shared<const std::vector<Note>> (state.notes);
+        publish (std::move (status));
+    };
 
     while (! threadShouldExit() && ! stream.isExhausted() && ! state.midi.has_value())
     {
-        handleStreamLine (stream.readNextLine(), state);
+        const auto line = stream.readNextLine();
+        handleStreamLine (line, state);
 
-        if ((int) state.notes.size() != reportedNotes || state.completedChunks != reportedChunks)
-        {
-            reportedNotes = (int) state.notes.size();
-            reportedChunks = state.completedChunks;
-            const auto progress = state.totalChunks > 0 ? (double) state.completedChunks / state.totalChunks : 0.0;
-            publish (Status::Stage::transcribing, TRANS ("Transcribing"), progress, reportedNotes);
-        }
+        // Ten snapshots a second are enough to watch the notes arrive. A finished chunk always
+        // reports, because its progress event is the last line until the next chunk is done.
+        if (state.completedChunks != reportedChunks || (line.isNotEmpty() && juce::Time::getMillisecondCounter() - reported >= 100))
+            report();
     }
+
+    if (state.midi.has_value())
+        report(); // the stream closes held notes after the last progress event
 
     if (threadShouldExit())
         return fail (TRANS ("Cancelled."));

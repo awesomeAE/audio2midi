@@ -49,7 +49,7 @@ export default {
     titleHtml: "From full mix to editable MIDI<br />in three moves.",
     steps: [
       { title: "Drop a song or record", text: "Put Audio2MIDI on an audio track. Drop a wav, aiff, flac, mp3 or ogg, or press Record and play the track." },
-      { title: "Transcribe on your Mac", text: "The MuScriptor engine runs on 127.0.0.1. It detects the instruments in the full mix and writes one MIDI part per instrument." },
+      { title: "Transcribe on your Mac", text: "The MuScriptor engine runs on 127.0.0.1. It detects the instruments in the full mix and writes one MIDI part per instrument. The notes appear in the piano roll while it works." },
       { title: "Drag MIDI into your DAW", text: "Check the result in the piano roll and by ear, then drag All parts or a single instrument straight onto a track." },
     ],
     shotAlt: "The Audio2MIDI plugin window with a transcribed song in the piano roll and four parts ready to drag",

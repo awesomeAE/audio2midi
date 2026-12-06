@@ -50,7 +50,7 @@ export default {
     titleHtml: "Du mixage complet au MIDI éditable<br />en trois gestes.",
     steps: [
       { title: "Déposez un morceau ou enregistrez", text: "Placez Audio2MIDI sur une piste audio. Déposez un wav, aiff, flac, mp3 ou ogg, ou appuyez sur Enregistrer et lancez la piste." },
-      { title: "Transcrivez sur votre Mac", text: "Le moteur MuScriptor tourne sur 127.0.0.1. Il détecte les instruments du mixage complet et écrit une piste MIDI par instrument." },
+      { title: "Transcrivez sur votre Mac", text: "Le moteur MuScriptor tourne sur 127.0.0.1. Il détecte les instruments du mixage complet et écrit une piste MIDI par instrument. Les notes apparaissent dans le piano roll pendant la transcription." },
       { title: "Glissez le MIDI dans votre DAW", text: "Vérifiez le résultat dans le piano roll et à l'oreille, puis glissez toutes les pistes ou un seul instrument directement sur une piste." },
     ],
     shotAlt: "La fenêtre du plugin Audio2MIDI avec un morceau transcrit dans le piano roll et quatre pistes prêtes à glisser",

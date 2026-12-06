@@ -50,7 +50,7 @@ export default {
     titleHtml: "De la mezcla completa a MIDI editable<br />en tres pasos.",
     steps: [
       { title: "Suelta una canción o graba", text: "Pon Audio2MIDI en una pista de audio. Suelta un wav, aiff, flac, mp3 u ogg, o pulsa Grabar y reproduce la pista." },
-      { title: "Transcribe en tu Mac", text: "El motor MuScriptor se ejecuta en 127.0.0.1. Detecta los instrumentos de la mezcla completa y escribe una parte MIDI por instrumento." },
+      { title: "Transcribe en tu Mac", text: "El motor MuScriptor se ejecuta en 127.0.0.1. Detecta los instrumentos de la mezcla completa y escribe una parte MIDI por instrumento. Las notas aparecen en el piano roll mientras trabaja." },
       { title: "Arrastra el MIDI a tu DAW", text: "Revisa el resultado en el piano roll y de oído, y luego arrastra todas las partes o un solo instrumento directamente a una pista." },
     ],
     shotAlt: "La ventana del plugin Audio2MIDI con una canción transcrita en el piano roll y cuatro partes listas para arrastrar",

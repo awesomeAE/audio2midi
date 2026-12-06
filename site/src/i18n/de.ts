@@ -50,7 +50,7 @@ export default {
     titleHtml: "Vom fertigen Mix zu editierbarem MIDI<br />in drei Schritten.",
     steps: [
       { title: "Song ablegen oder aufnehmen", text: "Setz Audio2MIDI auf eine Audiospur. Leg eine wav-, aiff-, flac-, mp3- oder ogg-Datei ab, oder drück auf Aufnehmen und spiel die Spur ab." },
-      { title: "Auf deinem Mac transkribieren", text: "Die MuScriptor-Engine läuft auf 127.0.0.1. Sie erkennt die Instrumente im ganzen Mix und schreibt eine MIDI-Spur pro Instrument." },
+      { title: "Auf deinem Mac transkribieren", text: "Die MuScriptor-Engine läuft auf 127.0.0.1. Sie erkennt die Instrumente im ganzen Mix und schreibt eine MIDI-Spur pro Instrument. Die Noten erscheinen schon währenddessen in der Pianorolle." },
       { title: "MIDI in die DAW ziehen", text: "Prüf das Ergebnis in der Pianorolle und mit dem Ohr, dann zieh alle Spuren oder ein einzelnes Instrument direkt auf eine Spur." },
     ],
     shotAlt: "Das Audio2MIDI-Plugin mit einem transkribierten Song in der Pianorolle und vier Spuren, bereit zum Ziehen",

@@ -73,11 +73,11 @@ JUCE 9.0.5 is fetched by CMake. The VST3 and AU are copied to `~/Library/Audio/P
 ## Use
 
 1. Insert **Audio2MIDI** on an audio track.
-2. Drop an audio file (wav, aiff, flac, mp3, ogg) on the plugin, use **Choose file**, or press **Record** and play the track.
+2. Drop an audio file (wav, aiff, flac, mp3, ogg) on the plugin, click the drop area or **Choose file**, or press **Record** and play the track.
 3. Optional: limit **Instruments** to the parts you expect. The default detects them automatically.
    Pick the **model** size: **Medium** is the default, **Small** is faster, **Large** is more accurate but slower and needs more memory. Each size downloads its weights on first use.
 4. Press **Transcribe**. The notes appear in the piano roll while the song is transcribed. The first run takes a few minutes while the engine and weights download.
-5. Select a part and press **Play** to hear it. The preview plays through the track: the slider mixes the original audio with the MIDI, played by macOS's built-in General MIDI sounds. Click the piano roll to jump. Some DAWs, such as Logic Pro, only run a track's plugins while the transport plays; the plugin tells you when that is the case.
+5. Select a part and press **Play** to hear it. The preview plays through the track: the slider mixes the original audio with the MIDI, played by macOS's built-in General MIDI sounds. Click the piano roll to jump, and drag the window's corner to enlarge it. Some DAWs, such as Logic Pro, only run a track's plugins while the transport plays; the plugin tells you when that is the case.
 6. Turn on **Align to beats** to snap every note to the detected beat grid. Leave it off to keep the performance as played.
 7. Drag **All parts** or a single instrument into your DAW. **Show files** opens the MIDI files.
 8. Pick a theme in the top-right menu: **Default** or **Graphite**, a near-black look with outlined controls. The choice applies to every instance.

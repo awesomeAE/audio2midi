@@ -239,7 +239,10 @@ Audio2MidiEditor::Audio2MidiEditor (Audio2MidiProcessor& p)
     refreshInstrumentButton();
     themeBox.setSelectedItemIndex (juce::jmax (0, themeNames.indexOf (settings.getValue ("theme"))), juce::dontSendNotification);
     applyTheme (themeBox.getSelectedItemIndex());
-    setSize (640, 620);
+    // The size is shared by every instance, like the theme; extra height goes to the piano roll.
+    setSize (settings.getIntValue ("width", 640), settings.getIntValue ("height", 620));
+    setResizable (true, true);
+    setResizeLimits (640, 550, 1600, 1400);
     timerCallback();
     startTimerHz (30);
 }
@@ -336,7 +339,7 @@ void Audio2MidiEditor::resized()
     mixSlider.setBounds (previewRow.reduced (48, 0));
 
     area.removeFromTop (8);
-    pianoRoll.setBounds (area.removeFromTop (150));
+    pianoRoll.setBounds (area.removeFromTop (area.getHeight() - 208)); // leaves the parts list five rows
 
     area.removeFromTop (8);
     partsHeader = area.removeFromTop (28);
@@ -344,6 +347,14 @@ void Audio2MidiEditor::resized()
     area.removeFromTop (4);
     partsList.setBounds (area);
     details.setBounds (area);
+    settings.setValue ("width", getWidth());
+    settings.setValue ("height", getHeight());
+}
+
+void Audio2MidiEditor::mouseUp (const juce::MouseEvent& e)
+{
+    if (dropZone.contains (e.getPosition()) && chooseButton.isEnabled() && ! e.mouseWasDraggedSinceMouseDown())
+        chooseFile();
 }
 
 bool Audio2MidiEditor::isInterestedInFileDrag (const juce::StringArray& files)

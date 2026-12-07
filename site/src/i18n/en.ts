@@ -169,5 +169,6 @@ export default {
     label: "Footer",
     releases: "Releases",
     issues: "Issues",
+    support: "Buy me a coffee",
   },
 };

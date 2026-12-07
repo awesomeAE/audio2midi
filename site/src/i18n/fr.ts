@@ -169,5 +169,6 @@ export default {
     label: "Pied de page",
     releases: "Versions",
     issues: "Tickets",
+    support: "Offrez-moi un café",
   },
 } satisfies typeof en;

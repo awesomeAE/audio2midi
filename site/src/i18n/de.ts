@@ -169,5 +169,6 @@ export default {
     label: "Fußzeile",
     releases: "Releases",
     issues: "Issues",
+    support: "Spendier mir einen Kaffee",
   },
 } satisfies typeof en;

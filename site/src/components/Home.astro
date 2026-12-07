@@ -297,7 +297,11 @@ const clientText = { ...t.studio.labels, hear: t.studio.hear, stop: t.studio.sto
   <footer class="foot">
     <div class="wrap foot-inner">
       <a class="brand" href={home}><img src="/logo.png" alt="" width="28" height="28" /><span>awesome<b>AE</b></span></a>
-      <p set:html={t.footer.textHtml} />
+      <p>
+        <Fragment set:html={t.footer.textHtml} />
+        {" "}
+        <a href="https://buymeacoffee.com/livvux">{t.footer.support}</a>
+      </p>
       <nav aria-label={t.footer.label}>
         <a href={repo}>GitHub</a>
         <a href={`${repo}/releases`}>{t.footer.releases}</a>

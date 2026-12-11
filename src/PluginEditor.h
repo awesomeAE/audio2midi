@@ -72,6 +72,7 @@ private:
     void chooseFile();
     void toggleRecording();
     void showInstrumentMenu();
+    void showRetryMenu();
     void refreshInstrumentButton();
     void previewSelectedPart();
     void applyTheme (int index);
@@ -103,6 +104,10 @@ private:
     juce::ToggleButton velocityButton { TRANS ("Estimated velocity") };
     juce::Slider mixSlider { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label positionLabel;
+    juce::Component gridRow;
+    juce::Label bpmLabel { {}, "BPM" }, downbeatLabel { {}, TRANS ("Downbeat (s)") };
+    juce::TextEditor bpm, downbeat;
+    juce::TextButton applyButton { TRANS ("Apply") }, resetButton { TRANS ("Detected") }, retryButton { TRANS ("Retry part...") };
     juce::ProgressBar progressBar { progress };
     juce::Label statusLabel;
     PianoRoll pianoRoll { audioProcessor };

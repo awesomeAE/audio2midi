@@ -25,9 +25,17 @@ juce::String noteCount (int notes)
     return TRANS ("%count% notes").replace ("%count%", juce::String (notes));
 }
 
+auto matchingParts (const a2m::Status& status, const juce::String& name)
+{
+    return std::count_if (status.parts.begin(), status.parts.end(), [&] (const auto& part)
+    {
+        return part.name.toLowerCase().replaceCharacter (' ', '_') == name;
+    });
+}
+
 bool isBusy (const a2m::Status& status)
 {
-    return status.stage == a2m::Status::Stage::startingEngine || status.stage == a2m::Status::Stage::transcribing;
+    return status.retrying || status.stage == a2m::Status::Stage::startingEngine || status.stage == a2m::Status::Stage::transcribing;
 }
 } // namespace
 
@@ -216,6 +224,47 @@ Audio2MidiEditor::Audio2MidiEditor (Audio2MidiProcessor& p)
     alignButton.setToggleState (audioProcessor.alignToBeats, juce::dontSendNotification);
     alignButton.onClick = [this] { audioProcessor.alignToBeats = alignButton.getToggleState(); };
     addAndMakeVisible (alignButton);
+    addChildComponent (gridRow);
+    gridRow.addAndMakeVisible (bpmLabel);
+    gridRow.addAndMakeVisible (downbeatLabel);
+    for (auto* field : { &bpm, &downbeat })
+    {
+        gridRow.addAndMakeVisible (field);
+        field->setSelectAllWhenFocused (true);
+        field->onReturnKey = [this] { applyButton.triggerClick(); };
+    }
+    bpm.setTitle ("BPM");
+    downbeat.setTitle (downbeatLabel.getText());
+    downbeat.setTooltip (TRANS ("First downbeat in seconds from the start of the audio."));
+    for (auto* button : { &applyButton, &resetButton, &retryButton })
+        gridRow.addAndMakeVisible (button);
+    applyButton.onClick = [this]
+    {
+        const auto value = [] (const juce::TextEditor& field)
+        {
+            const auto s = field.getText().trim().replaceCharacter (',', '.');
+            return s.containsOnly ("0123456789.") && s.containsAnyOf ("0123456789")
+                && s.indexOfChar ('.') == s.lastIndexOfChar ('.') ? s.getDoubleValue() : -1.0;
+        };
+        if (! status.parts.empty())
+            audioProcessor.applyGrid (a2m::Grid { value (bpm), value (downbeat) }, status.parts.front().file);
+    };
+    resetButton.onClick = [this]
+    {
+        if (! status.parts.empty())
+            audioProcessor.applyGrid ({}, status.parts.front().file);
+    };
+    retryButton.onClick = [this]
+    {
+        const auto row = partsList.getSelectedRow();
+        if (row > 0 && row < (int) status.parts.size())
+        {
+            const auto name = status.parts[(size_t) row].name.toLowerCase().replaceCharacter (' ', '_');
+            audioProcessor.retryInstrument (name, status.parts.front().file);
+        }
+        else
+            showRetryMenu();
+    };
 
     velocityButton.setToggleState (audioProcessor.estimatedVelocity, juce::dontSendNotification);
     velocityButton.onClick = [this] { audioProcessor.estimatedVelocity = velocityButton.getToggleState(); };
@@ -343,6 +392,21 @@ void Audio2MidiEditor::resized()
     mixSlider.setBounds (previewRow.reduced (48, 0));
 
     area.removeFromTop (8);
+    if (gridRow.isVisible())
+    {
+        gridRow.setBounds (area.removeFromTop (26));
+        auto row = gridRow.getLocalBounds();
+        bpmLabel.setBounds (row.removeFromLeft (44));
+        bpm.setBounds (row.removeFromLeft (74));
+        downbeatLabel.setBounds (row.removeFromLeft (108));
+        downbeat.setBounds (row.removeFromLeft (80));
+        row.removeFromLeft (6);
+        applyButton.setBounds (row.removeFromLeft (76));
+        row.removeFromLeft (6);
+        resetButton.setBounds (row.removeFromLeft (92));
+        retryButton.setBounds (row.removeFromRight (116));
+        area.removeFromTop (8);
+    }
     pianoRoll.setBounds (area.removeFromTop (area.getHeight() - 208)); // leaves the parts list five rows
 
     area.removeFromTop (8);
@@ -470,6 +534,27 @@ void Audio2MidiEditor::timerCallback()
 
     const auto hasSource = audioProcessor.getSource().existsAsFile(); // one disk query per tick
 
+    const bool hasResult = ! status.parts.empty();
+    if (gridRow.isVisible() != hasResult)
+    {
+        gridRow.setVisible (hasResult);
+        resized();
+    }
+    if (hasResult && (previous.parts.empty() || previous.parts.front().file != status.parts.front().file))
+    {
+        const auto& grid = status.detectedGrid;
+        const auto show = [] (double n) { return juce::String (n, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+        bpm.setText (status.manual ? show (status.manual->bpm) : grid.isObject() ? show ((double) grid["bpm"]) : juce::String(), false);
+        downbeat.setText (show (status.manual ? status.manual->downbeat : std::max (0.0, (double) grid["first_downbeat"])), false);
+    }
+    gridRow.setEnabled (! busy && ! recording);
+    resetButton.setEnabled (status.manual.has_value());
+    const auto row = partsList.getSelectedRow();
+    const auto selected = row > 0 && row < (int) status.parts.size();
+    retryButton.setButtonText (selected ? TRANS ("Retry selected") : TRANS ("Retry part..."));
+    const auto target = selected ? status.parts[(size_t) row].name.toLowerCase().replaceCharacter (' ', '_') : juce::String();
+    retryButton.setEnabled (hasSource && (! selected || (a2m::instrumentNames().contains (target) && matchingParts (status, target) == 1)));
+    retryButton.setTooltip (hasSource ? TRANS ("Transcribe one instrument from the full mix.") : TRANS ("Original audio unavailable."));
     progress = status.progress;
     progressBar.setVisible (busy);
     chooseButton.setEnabled (! busy && ! recording);
@@ -502,7 +587,8 @@ void Audio2MidiEditor::timerCallback()
     if (! mixSlider.isMouseButtonDown())
         mixSlider.setValue (audioProcessor.previewMix, juce::dontSendNotification);
     alignButton.setTooltip (status.alignedParts.empty() && status.alignError.isNotEmpty() ? status.alignError
-                                                                                        : TRANS ("Moves every note onto the detected beat grid."));
+                            : status.manual ? TRANS ("Use the manual grid.")
+                                            : TRANS ("Moves every note onto the detected beat grid."));
     velocityButton.setEnabled (! status.estimatedParts.empty());
     velocityButton.setToggleState (audioProcessor.estimatedVelocity, juce::dontSendNotification);
     velocityButton.setTooltip (status.estimatedParts.empty() && ! status.parts.empty()
@@ -525,12 +611,21 @@ void Audio2MidiEditor::timerCallback()
     if (previous.parts.size() != status.parts.size()
         || (! status.parts.empty() && previous.parts.front().file != status.parts.front().file))
     {
+        // updateContent alone leaves the old painted counts when the row count is unchanged.
         partsList.updateContent();
+        partsList.repaint();
 
         if (status.parts.empty())
             partsList.deselectAllRows();
         else
-            partsList.selectRow (juce::jlimit (0, (int) status.parts.size() - 1, partsList.getSelectedRow()));
+        {
+            int next = 0;
+            if (row > 0 && row < (int) previous.parts.size() && previous.stage == status.stage)
+                for (size_t i = 1; i < status.parts.size(); ++i)
+                    if (status.parts[i].name == previous.parts[(size_t) row].name)
+                        next = (int) i;
+            partsList.selectRow (next);
+        }
 
         previewSelectedPart();
     }
@@ -573,6 +668,23 @@ void Audio2MidiEditor::toggleRecording()
         notice = TRANS ("Recording needs an audio input and a running audio engine.");
 
     repaint();
+}
+
+void Audio2MidiEditor::showRetryMenu()
+{
+    if (status.parts.empty())
+        return;
+    const auto file = status.parts.front().file;
+    juce::PopupMenu menu, additions;
+    for (const auto& name : a2m::instrumentNames())
+    {
+        const auto matches = matchingParts (status, name);
+        auto& target = matches == 0 ? additions : menu;
+        const auto label = matches == 0 ? displayName (name) : TRANS ("Replace %name%").replace ("%name%", displayName (name));
+        target.addItem (label, matches <= 1, false, [this, name, file] { audioProcessor.retryInstrument (name, file); });
+    }
+    menu.addSubMenu (TRANS ("Add instrument"), additions);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (retryButton).withDeletionCheck (*this));
 }
 
 void Audio2MidiEditor::showInstrumentMenu()

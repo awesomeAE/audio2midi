@@ -47,6 +47,8 @@ public:
     bool hasReachedRecordingLimit() const { return recordingFull; }
     double recordedSeconds() const;
     void transcribe();
+    void retryInstrument (const juce::String&, const juce::File& expectedResult);
+    void applyGrid (std::optional<a2m::Grid>, const juce::File& expectedResult);
     void cancelTranscription();
     /** `parts` holds the version alignToBeats and estimatedVelocity pick, where it is available. */
     a2m::Status getStatus() const;

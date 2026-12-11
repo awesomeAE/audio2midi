@@ -35,6 +35,12 @@ struct Note
     int velocity = 0;               // 1-127 once estimated from the audio (or read from a file), 0 for none
 };
 
+struct Grid
+{
+    double bpm = 120, downbeat = 0;
+    bool valid() const { return bpm >= 20 && bpm <= 400 && downbeat >= 0 && downbeat <= 86400; }
+};
+
 struct Status
 {
     enum class Stage { idle, startingEngine, transcribing, done, failed };
@@ -46,6 +52,10 @@ struct Status
     std::shared_ptr<const std::vector<Note>> liveNotes; // while transcribing: a snapshot of the notes streamed so far
     std::vector<Part> parts;        // when done: all parts first, then one per instrument
     std::vector<Part> alignedParts; // the same, snapped to the beat grid; empty when that failed
+    juce::var detectedGrid; // SSE grid for retry exports. Void in legacy sessions.
+    std::optional<Grid> manual;
+    juce::MemoryBlock detectedMidi, detectedEstimate; // saved while manual is active
+    bool retrying = false;
     juce::String alignError;        // why alignedParts is empty
     juce::MemoryBlock midi, alignedMidi; // what the parts were split from, as the engine wrote them (velocity 100)
     // The same with velocities estimated from the audio; empty when there is no estimate.
@@ -77,6 +87,12 @@ double barOffset (const juce::MidiFile& file);
 /** Writes splitParts (midi) into `dir` as "<baseName> - <part>.mid", appending one Part per file. */
 juce::Result writeParts (const juce::MemoryBlock& midi, const juce::File& dir, const juce::String& baseName, std::vector<Part>& parts);
 
+// Produce candidates in isolation. Only complete results may replace the active files.
+bool setGrid (Status&, std::optional<Grid>);
+bool mergeInstrument (Status&, const Status&, const juce::String& instrument);
+bool completeResult (const Status&);
+juce::String resultSummary (const std::vector<Part>&);
+
 /** A finished transcription: `result`'s midi, alignedMidi, estimatedMidi and estimatedAlignedMidi (those not empty)
     written as part files under `dir`, with the parts and message filled in. */
 Status finishedStatus (Status result, const juce::File& dir, const juce::String& baseName);
@@ -107,7 +123,7 @@ bool estimateVelocities (const juce::File& audio, std::vector<Note>& notes, std:
 juce::MemoryBlock withVelocities (const juce::MemoryBlock& midi, const std::vector<Note>& notes, double onsetDelay);
 
 /** The JSON body for POST /export that rewrites `notes` with every onset and release snapped to `beatGrid`. */
-juce::String alignRequest (const std::vector<Note>& notes, const juce::var& beatGrid);
+juce::String alignRequest (const std::vector<Note>& notes, const juce::var& beatGrid, bool quantize = true);
 
 /** What the /transcribe event stream has delivered so far. */
 struct StreamState
@@ -168,10 +184,11 @@ public:
     ~TranscriptionJob() override;
 
     void run() override;
+    juce::var retryGrid; // set before startThread to export on the original timeline
 
 private:
     juce::Result transcribe (StreamState&);
-    juce::Result align (const StreamState&, juce::MemoryBlock& aligned);
+    juce::Result align (const StreamState&, juce::MemoryBlock& aligned, bool quantize = true);
     /** Makes `stream` the one the destructor cancels; false when the job is already cancelled. */
     bool setActiveStream (juce::WebInputStream*);
     void publish (Status);

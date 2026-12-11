@@ -345,6 +345,47 @@ struct VelocityEstimateTest final : juce::UnitTest
                 expect (underRinging[i] >= 77 && underRinging[i] <= 80, juce::String (underRinging[i]));
         }
 
+        beginTest ("a note struck again while its pitch still sounds isn't made softer by the phase it meets");
+        // Eight notes set the median; then pairs where the second attack lands inside the first's sustain,
+        // stepped over one period of the pitch so it meets the ringing at every phase.
+        const auto restrikes = [&] (float first, float second)
+        {
+            juce::AudioBuffer<float> overlapping (1, (int) (24 * testRate));
+            overlapping.clear();
+            std::vector<a2m::Note> strikes;
+
+            for (int i = 0; i < 8; ++i)
+            {
+                addTone (overlapping, 64, 0.5 + i * 0.6, 0.5, 0.2f);
+                strikes.push_back ({ "acoustic_piano", 64, 0.5 + i * 0.6, 1.0 + i * 0.6, 1 });
+            }
+
+            for (int k = 0; k < 8; ++k)
+            {
+                const auto start = 6.0 + k * 2.0, restrike = start + 0.25 + k * 0.0004; // 3.2 ms: a period of E4
+                addTone (overlapping, 64, start, 1.2, first);
+                addTone (overlapping, 64, restrike, 0.6, second);
+                strikes.push_back ({ "acoustic_piano", 64, start, restrike, 1 });
+                strikes.push_back ({ "acoustic_piano", 64, restrike, restrike + 0.6, 1 });
+            }
+
+            const auto all = estimate (overlapping, strikes);
+            std::vector<int> result;
+
+            for (size_t i = 9; i < all.size(); i += 2)
+                result.push_back (all[i]);
+
+            return result;
+        };
+
+        // As loud as the median: 80 when capped, a little more when the phases add up.
+        for (const auto velocity : restrikes (0.2f, 0.2f))
+            expect (velocity >= 77 && velocity <= 95, juce::String (velocity));
+
+        // 12 dB under loud notes that are now the median (40): the ringing only adds to it.
+        for (const auto velocity : restrikes (0.4f, 0.1f))
+            expect (velocity >= 40 && velocity <= 80, juce::String (velocity));
+
         beginTest ("a soft note right after a louder one of its pitch was released is measured below the median");
         juce::AudioBuffer<float> released (1, (int) (6 * testRate));
         released.clear();

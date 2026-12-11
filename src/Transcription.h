@@ -85,8 +85,8 @@ Status finishedStatus (Status result, const juce::File& dir, const juce::String&
     just after the onset, relative to the other notes of its instrument (median 80). A relative estimate, not
     the performed velocity. Drums, instruments with fewer than four measurable notes and notes still
     open keep 0 (no estimate); a note that can't be measured (silent, masked by another note's
-    partials or by its pitch still ringing, no room before the next onset of its pitch) gets its
-    instrument's median.
+    partials, no room before the next onset of its pitch) gets its instrument's median, and one struck
+    while its pitch still rings at most the median.
     False when the audio can't be read or the calling thread is asked to exit.
     `sources`, when given, gets how each note's velocity came about, before rounding. */
 enum class VelocitySource

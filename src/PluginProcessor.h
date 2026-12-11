@@ -48,7 +48,7 @@ public:
     double recordedSeconds() const;
     void transcribe();
     void cancelTranscription();
-    /** With alignToBeats set and an aligned version available, `parts` holds the aligned files. */
+    /** `parts` holds the version alignToBeats and estimatedVelocity pick, where it is available. */
     a2m::Status getStatus() const;
 
     // Preview, message thread only. It plays through the plugin's output, replacing the input.
@@ -68,6 +68,7 @@ public:
     void setInstruments (const juce::StringArray&); // empty: let the model decide
     std::atomic<int> model { a2m::modelNames().indexOf (a2m::defaultModel) }; // index into a2m::modelNames()
     std::atomic<bool> alignToBeats { false };
+    std::atomic<bool> estimatedVelocity { true }; // false: the engine's fixed velocity 100
     std::atomic<float> previewMix { 0.5f }; // 0: source audio only, 1: MIDI only
 
 private:

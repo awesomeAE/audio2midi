@@ -217,6 +217,10 @@ Audio2MidiEditor::Audio2MidiEditor (Audio2MidiProcessor& p)
     alignButton.onClick = [this] { audioProcessor.alignToBeats = alignButton.getToggleState(); };
     addAndMakeVisible (alignButton);
 
+    velocityButton.setToggleState (audioProcessor.estimatedVelocity, juce::dontSendNotification);
+    velocityButton.onClick = [this] { audioProcessor.estimatedVelocity = velocityButton.getToggleState(); };
+    addAndMakeVisible (velocityButton);
+
     mixSlider.setTitle (TRANS ("Audio and MIDI mix"));
     mixSlider.setRange (0.0, 1.0);
     mixSlider.setValue (audioProcessor.previewMix, juce::dontSendNotification);
@@ -344,6 +348,8 @@ void Audio2MidiEditor::resized()
     area.removeFromTop (8);
     partsHeader = area.removeFromTop (28);
     revealButton.setBounds (partsHeader.removeFromRight (128));
+    partsHeader.removeFromRight (8);
+    velocityButton.setBounds (partsHeader.removeFromRight (156));
     area.removeFromTop (4);
     partsList.setBounds (area);
     details.setBounds (area);
@@ -497,6 +503,11 @@ void Audio2MidiEditor::timerCallback()
         mixSlider.setValue (audioProcessor.previewMix, juce::dontSendNotification);
     alignButton.setTooltip (status.alignedParts.empty() && status.alignError.isNotEmpty() ? status.alignError
                                                                                         : TRANS ("Moves every note onto the detected beat grid."));
+    velocityButton.setEnabled (! status.estimatedParts.empty());
+    velocityButton.setToggleState (audioProcessor.estimatedVelocity, juce::dontSendNotification);
+    velocityButton.setTooltip (status.estimatedParts.empty() && ! status.parts.empty()
+                                   ? TRANS ("This result has no velocity estimate, e.g. it was transcribed by an earlier version.")
+                                   : TRANS ("On: each note's velocity is estimated from how strongly it starts in the audio, relative to its instrument. Drums stay fixed. Off: every note has velocity 100."));
 
     const auto message = audioProcessor.isPreviewWaitingForHost()     ? TRANS ("Start playback in your DAW to hear the preview.")
                        : status.stage == a2m::Status::Stage::idle         ? notice

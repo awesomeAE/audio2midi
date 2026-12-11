@@ -190,6 +190,7 @@ void Audio2MidiProcessor::getStateInformation (juce::MemoryBlock& destData)
     juce::XmlElement state ("Audio2MIDI");
     state.setAttribute ("model", a2m::modelNames()[model]);
     state.setAttribute ("align", alignToBeats.load());
+    state.setAttribute ("estimatedVelocity", estimatedVelocity.load());
     state.setAttribute ("mix", previewMix.load());
 
     {
@@ -212,6 +213,8 @@ void Audio2MidiProcessor::getStateInformation (juce::MemoryBlock& destData)
             state.setAttribute ("midi", status.midi.toBase64Encoding());
             state.setAttribute ("alignedMidi", status.alignedMidi.toBase64Encoding());
             state.setAttribute ("alignError", status.alignError);
+            state.setAttribute ("estimatedMidi", status.estimatedMidi.toBase64Encoding());
+            state.setAttribute ("estimatedAlignedMidi", status.estimatedAlignedMidi.toBase64Encoding());
         }
     }
 
@@ -279,6 +282,7 @@ void Audio2MidiProcessor::applyState (const juce::MemoryBlock& data)
     const auto restoredModel = a2m::modelNames().indexOf (state->getStringAttribute ("model", a2m::defaultModel));
     model = restoredModel >= 0 ? restoredModel : a2m::modelNames().indexOf (a2m::defaultModel);
     alignToBeats = state->getBoolAttribute ("align");
+    estimatedVelocity = state->getBoolAttribute ("estimatedVelocity", true);
     previewMix = juce::jlimit (0.0f, 1.0f, (float) state->getDoubleAttribute ("mix", 0.5));
 
     // A missing take or file clears the source, so the result never sits next to unrelated audio.
@@ -286,18 +290,22 @@ void Audio2MidiProcessor::applyState (const juce::MemoryBlock& data)
     setSource (juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile() ? juce::File (path) : juce::File());
 
     // The result travels with the project; its part files are written again, since the
-    // previous session's temporary folder is gone.
-    juce::MemoryBlock midi, alignedMidi;
+    // previous session's temporary folder is gone. Projects from before velocity estimates
+    // have none, and nothing is estimated here: they keep the fixed velocities.
+    a2m::Status saved;
 
-    if (! midi.fromBase64Encoding (state->getStringAttribute ("midi")) || midi.isEmpty())
+    if (! saved.midi.fromBase64Encoding (state->getStringAttribute ("midi")) || saved.midi.isEmpty())
         return;
 
-    if (! alignedMidi.fromBase64Encoding (state->getStringAttribute ("alignedMidi")))
-        alignedMidi.reset();
+    for (auto [key, block] : { std::pair { "alignedMidi", &saved.alignedMidi },
+                               std::pair { "estimatedMidi", &saved.estimatedMidi },
+                               std::pair { "estimatedAlignedMidi", &saved.estimatedAlignedMidi } })
+        if (! block->fromBase64Encoding (state->getStringAttribute (key)))
+            block->reset();
 
+    saved.alignError = state->getStringAttribute ("alignError");
     const auto name = state->getStringAttribute ("name", "Audio2MIDI");
-    auto result = a2m::finishedStatus (midi, alignedMidi, state->getStringAttribute ("alignError"),
-                                       workDir.getChildFile (juce::Uuid().toString()), name);
+    auto result = a2m::finishedStatus (std::move (saved), workDir.getChildFile (juce::Uuid().toString()), name);
 
     const juce::ScopedLock sl (statusLock);
     status = std::move (result);
@@ -462,8 +470,11 @@ a2m::Status Audio2MidiProcessor::getStatus() const
 {
     const juce::ScopedLock sl (statusLock);
     auto copy = status;
+    const auto aligned = alignToBeats && ! copy.alignedParts.empty();
 
-    if (alignToBeats && ! copy.alignedParts.empty())
+    if (const auto& estimated = aligned ? copy.estimatedAlignedParts : copy.estimatedParts; estimatedVelocity && ! estimated.empty())
+        copy.parts = estimated;
+    else if (aligned)
         copy.parts = copy.alignedParts;
 
     return copy;

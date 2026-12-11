@@ -15,6 +15,9 @@ FetchContent_Declare(JUCE
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(JUCE)
 
+# Off for builds that must leave the installed plug-ins alone, e.g. CI or a feature branch.
+option(AUDIO2MIDI_COPY_PLUGINS "Copy the VST3 and AU to ~/Library/Audio/Plug-Ins after building" ${APPLE})
+
 juce_add_plugin(Audio2Midi
     COMPANY_NAME "Audio2MIDI"
     BUNDLE_ID org.audio2midi.plugin
@@ -29,7 +32,7 @@ juce_add_plugin(Audio2Midi
     AU_MAIN_TYPE kAudioUnitType_Effect
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "Audio2MIDI records audio input to transcribe it to MIDI."
-    COPY_PLUGIN_AFTER_BUILD ${APPLE} # the Windows VST3 folder needs admin rights
+    COPY_PLUGIN_AFTER_BUILD ${AUDIO2MIDI_COPY_PLUGINS} # the Windows VST3 folder needs admin rights
     NEEDS_CURL TRUE)
 
 set(CORE_DEFINITIONS JUCE_WEB_BROWSER=0 JUCE_VST3_CAN_REPLACE_VST2=0)
@@ -51,9 +54,10 @@ endif()
 juce_add_console_app(Audio2MidiTests PRODUCT_NAME "Audio2MidiTests" NEEDS_CURL TRUE)
 target_sources(Audio2MidiTests PRIVATE tests/Tests.cpp src/Transcription.cpp)
 target_include_directories(Audio2MidiTests PRIVATE src)
-target_compile_definitions(Audio2MidiTests PRIVATE ${CORE_DEFINITIONS})
+# MP3 too, so --e2e reads the same audio as the plug-in when it estimates velocities.
+target_compile_definitions(Audio2MidiTests PRIVATE ${CORE_DEFINITIONS} JUCE_USE_MP3AUDIOFORMAT=1)
 target_link_libraries(Audio2MidiTests
-    PRIVATE juce::juce_core juce::juce_events juce::juce_audio_basics
+    PRIVATE juce::juce_core juce::juce_events juce::juce_audio_basics juce::juce_audio_formats
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 enable_testing()

@@ -87,9 +87,19 @@ Status finishedStatus (Status result, const juce::File& dir, const juce::String&
     open keep 0 (no estimate); a note that can't be measured (silent, masked by another note's
     partials or by its pitch still ringing, no room before the next onset of its pitch) gets its
     instrument's median.
-    False when the audio can't be read or the calling thread is asked to exit. */
-bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& notes);
-bool estimateVelocities (const juce::File& audio, std::vector<Note>& notes);
+    False when the audio can't be read or the calling thread is asked to exit.
+    `sources`, when given, gets how each note's velocity came about, before rounding. */
+enum class VelocitySource
+{
+    none,     // takes no part (drums, open notes): 0
+    sparse,   // its instrument has fewer than four measured notes: 0
+    fallback, // couldn't be measured on its own: the median, 80
+    capped,   // measured under its pitch still ringing: at most 80
+    measured
+};
+
+bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& notes, std::vector<VelocitySource>* sources = nullptr);
+bool estimateVelocities (const juce::File& audio, std::vector<Note>& notes, std::vector<VelocitySource>* sources = nullptr);
 
 /** `midi`, an engine MIDI file, with each note-on's velocity byte set from its streamed note in `notes`;
     no other byte changes. Notes pair up per instrument and pitch in onset order, or by onset time

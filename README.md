@@ -113,7 +113,7 @@ pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Audio2M
 packaging/macos/build-pkg.sh build/Audio2Midi_artefacts/Release 1.2.0 Audio2MIDI-macOS.pkg
 ```
 
-`--e2e` runs a real transcription through the same engine code the plugin uses. It starts and stops the engine when none is running, and checks that the raw and beat-aligned files carry the same estimated velocities. `--velocity-bench` times the estimate on a dense made-up part over the given audio; it says nothing about how right the velocities are.
+`--e2e` runs a real transcription through the same engine code the plugin uses. It starts and stops the engine when none is running, and estimates the velocities again from the streamed notes: it prints per instrument how many notes were measured, capped under a ringing note, fell back to 80 or kept 100, and checks that the raw file carries exactly those velocities and the beat-aligned file the raw one's, with groups the engine dropped notes from counted separately. `--velocity-bench` times the estimate on a dense made-up part over the given audio; it says nothing about how right the velocities are.
 
 ## Limits
 

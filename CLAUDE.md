@@ -18,7 +18,7 @@ pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Audio2M
 auval -strict -v aufx A2md A2Mo
 ```
 
-Es gibt keinen Lint-Schritt und kein Einzeltest-Flag: `Audio2MidiTests` ohne Argumente führt alle `juce::UnitTest`-Klassen (`splitParts`, `handleStreamLine`, `estimateVelocities`, `withVelocities`) aus. `--e2e` prüft auch, dass die gestreamten Noten zum Ergebnis passen (Anzahl, Kanal pro Instrument, Onsets nach Abzug des Takt-Offsets) und dass rohe und ausgerichtete Datei dieselben geschätzten Velocities tragen. Build-Verzeichnisse `build*/` sind gitignored.
+Es gibt keinen Lint-Schritt und kein Einzeltest-Flag: `Audio2MidiTests` ohne Argumente führt alle `juce::UnitTest`-Klassen (`splitParts`, `handleStreamLine`, `estimateVelocities`, `withVelocities`) aus. `--e2e` prüft auch, dass die gestreamten Noten zum Ergebnis passen (Anzahl, Kanal pro Instrument, Onsets nach Abzug des Takt-Offsets) und schätzt die Velocities aus dem letzten Live-Schnappschuss (= den Noten des Jobs) noch einmal: Klassen pro Instrument vor dem Runden (`VelocitySource`), rohe Datei gleich der Schätzung, ausgerichtete gleich der rohen; Gruppen mit von der Engine verworfenen Noten werden getrennt gezählt und nur auf Reihenfolge und Zeit geprüft. Build-Verzeichnisse `build*/` sind gitignored.
 
 ## Architektur
 

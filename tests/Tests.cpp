@@ -277,7 +277,7 @@ struct VelocityEstimateTest final : juce::UnitTest
             expect (estimate (audio, shifted) == measured);
         }
 
-        beginTest ("a soft note under a louder one of its pitch still ringing gets the median, not a guess");
+        beginTest ("a soft note under a louder one of its pitch still ringing never ranks above the median");
         juce::AudioBuffer<float> repeated (1, (int) (6 * testRate));
         repeated.clear();
         std::vector<a2m::Note> repeats;
@@ -292,8 +292,60 @@ struct VelocityEstimateTest final : juce::UnitTest
 
         const auto alternating = estimate (repeated, repeats);
 
+        expectEquals ((int) alternating.size(), 16);
+
         for (size_t i = 0; i < alternating.size(); ++i)
-            expectWithinAbsoluteError (alternating[i], i % 2 == 1 ? 80 : (i % 4 == 0 ? 57 : 80), 3);
+        {
+            if (i % 2 == 0)
+                expectWithinAbsoluteError (alternating[i], i % 4 == 0 ? 57 : 80, 3);
+            else // 18 dB under the median would be 28; the ringing note adds to it, but never past the median
+                expect (alternating[i] >= 25 && alternating[i] < 80, juce::String (alternating[i]));
+        }
+
+        beginTest ("a note under a louder one of its pitch still ringing isn't pushed past the median by it");
+        juce::AudioBuffer<float> pushed (1, (int) (10 * testRate));
+        pushed.clear();
+        std::vector<a2m::Note> pushes;
+        // Eight medium notes on their own set the median; then loud notes, each followed 0.26 s later by a
+        // medium one while it still rings, which adds to its level.
+        for (int i = 0; i < 16; ++i)
+        {
+            const auto start = i < 8 ? 0.5 + i * 0.6 : 5.5 + (i - 8) * 0.26;
+            addTone (pushed, 64, start, i < 8 ? 0.5 : 0.3, i >= 8 && i % 2 == 0 ? 0.4f : 0.2f);
+            pushes.push_back ({ "acoustic_piano", 64, start, start + 0.26, 1 });
+        }
+
+        const auto underRinging = estimate (pushed, pushes);
+        expectEquals ((int) underRinging.size(), 16);
+
+        for (size_t i = 0; i < underRinging.size(); ++i)
+        {
+            if (i < 8)
+                expectWithinAbsoluteError (underRinging[i], 80, 3);
+            else if (i % 2 == 0)
+                expectWithinAbsoluteError (underRinging[i], 113, 3);
+            else
+                expect (underRinging[i] >= 77 && underRinging[i] <= 80, juce::String (underRinging[i]));
+        }
+
+        beginTest ("a soft note right after a louder one of its pitch was released is measured below the median");
+        juce::AudioBuffer<float> released (1, (int) (6 * testRate));
+        released.clear();
+        std::vector<a2m::Note> releases;
+        // Loud, soft, medium, soft, ...: each tone stops 20 ms before the next starts, as a played legato line
+        // does, so what rang before every onset is the louder neighbour.
+        for (int i = 0; i < 16; ++i)
+        {
+            const auto start = 0.5 + i * 0.25;
+            addTone (released, 64, start, 0.23, i % 2 == 1 ? 0.05f : (i % 4 == 0 ? 0.4f : 0.2f));
+            releases.push_back ({ "acoustic_piano", 64, start, start + 0.23, 1 });
+        }
+
+        const auto legato = estimate (released, releases);
+        expectEquals ((int) legato.size(), 16);
+        // The loud notes are the median: medium is 6 dB under it, soft 18 dB.
+        for (size_t i = 0; i < legato.size(); ++i)
+            expectWithinAbsoluteError (legato[i], i % 2 == 1 ? 28 : (i % 4 == 0 ? 80 : 57), 3);
 
         beginTest ("an instrument playing along leaks no dynamics into another's estimate");
         juce::AudioBuffer<float> duet (1, (int) (8 * testRate));

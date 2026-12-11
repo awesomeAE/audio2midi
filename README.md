@@ -98,7 +98,7 @@ It is an estimate of relative dynamics, not the velocity that was played:
 - Drums keep velocity 100.
 - A note gets its instrument's typical velocity (80) when it can't be measured on its own: its fundamental coincides with another note sounding at the same time (octaves, unisons across instruments), it is silent or far quieter than the rest of the mix, or another note of the same pitch on the same instrument starts less than about 60 ms before or 25 ms after it.
 - An instrument with fewer than four measurable notes keeps velocity 100.
-- A note whose pitch is still ringing from an earlier, similar or louder note gets the typical velocity too: the two can't be told apart. Fast repeated notes on sustaining instruments are often affected.
+- A note whose pitch is still ringing from an earlier, similar or louder note gets at most the typical velocity: the ringing adds to what is measured, so it can come out louder than played, but never louder than typical. Fast repeated notes on sustaining instruments are often affected.
 - In dense mixes, broadband sounds (drums, distortion, noise) and other instruments' overtones add to a note's measurement.
 - Timing comes from the transcription, so notes whose detected onset is off by more than about 20 ms are measured at the wrong moment.
 - Results saved by versions without velocity estimates keep velocity 100; transcribe again to get estimates.

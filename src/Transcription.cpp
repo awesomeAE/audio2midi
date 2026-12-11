@@ -382,6 +382,7 @@ bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& note
 
     // Per note: the level of its partials after the onset; 0 when it can't be measured, -1 when it takes no part.
     std::vector<double> levels (notes.size(), -1.0);
+    std::vector<bool> capped (notes.size()); // measured under a note of its pitch still ringing
     juce::AudioBuffer<float> buffer;
     std::vector<int> harmonics;
     std::vector<double> sounding; // partials of the other notes heard around the onset
@@ -477,17 +478,18 @@ bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& note
         for (auto at = onset; at <= lastFrame && at + frame <= samples; at += (int) std::round (0.01 * sampleRate))
             peak = std::max (peak, partialsLevel (mono + at, frame, f0, sampleRate, harmonics));
 
-        // A note still ringing at this pitch adds to the level with a phase that can't be told apart from
-        // the new attack's, so only an attack that at least doubles it is measured. Below -80 dBFS, or far
-        // under everything else playing, it is too faint to rank.
+        // Below -80 dBFS, or far under everything else playing, it is too faint to rank. A note still ringing
+        // at this pitch adds to the level with a phase that can't be told apart from the new attack's, so an
+        // attack that doesn't at least double it only tells that it was no louder than usual.
         const auto everything = buffer.getRMSLevel (0, onset, samples - onset);
-        levels[i] = peak > 1.0e-4 && peak >= 2.0 * before && peak > 0.03 * everything ? peak : 0.0;
+        levels[i] = peak > 1.0e-4 && peak > 0.03 * everything ? peak : 0.0;
+        capped[i] = peak < 2.0 * before;
     }
 
     std::map<juce::String, std::vector<double>> decibels;
 
     for (size_t i = 0; i < notes.size(); ++i)
-        if (levels[i] > 0.0)
+        if (levels[i] > 0.0 && ! capped[i])
             decibels[notes[i].instrument].push_back (juce::Decibels::gainToDecibels (levels[i]));
 
     for (auto& [instrument, values] : decibels)
@@ -503,7 +505,7 @@ bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& note
         // 10^(d / 40) apart sound d dB apart, as the notes did in the audio.
         for (size_t i = 0; i < notes.size(); ++i)
             if (notes[i].instrument == instrument && levels[i] >= 0.0)
-                notes[i].velocity = levels[i] > 0.0 ? juce::jlimit (20, 127, juce::roundToInt (80.0 * std::pow (10.0, (juce::Decibels::gainToDecibels (levels[i]) - median) / 40.0)))
+                notes[i].velocity = levels[i] > 0.0 ? juce::jlimit (20, capped[i] ? 80 : 127, juce::roundToInt (80.0 * std::pow (10.0, (juce::Decibels::gainToDecibels (levels[i]) - median) / 40.0)))
                                                     : 80;
     }
 

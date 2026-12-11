@@ -1,8 +1,10 @@
 // Unit tests:          Audio2MidiTests
 // Real engine run:     Audio2MidiTests --e2e <audio file> [--model small|medium|large] [instrument ...]
+// Velocity timing:     Audio2MidiTests --velocity-bench <audio file>
 #include "Transcription.h"
 
 #include <iostream>
+#include <map>
 
 namespace
 {
@@ -178,8 +180,345 @@ struct StreamTest final : juce::UnitTest
     }
 };
 
+//==============================================================================
+constexpr double testRate = 44100.0;
+
+// A plucked tone: six partials falling off as 1/h, a 5 ms attack and an exponential decay.
+void addTone (juce::AudioBuffer<float>& audio, int pitch, double start, double length, float amplitude)
+{
+    const auto f0 = 440.0 * std::pow (2.0, (pitch - 69) / 12.0);
+    const auto first = (int) (start * testRate), samples = (int) (length * testRate);
+
+    for (int i = 0; i < samples && first + i < audio.getNumSamples(); ++i)
+    {
+        const auto t = i / testRate;
+        auto value = 0.0;
+
+        for (int h = 1; h <= 6; ++h)
+            value += std::sin (juce::MathConstants<double>::twoPi * h * f0 * t) / h;
+
+        const auto envelope = juce::jmin (1.0, t / 0.005) * std::exp (-t / 0.4) * juce::jmin (1.0, (length - t) / 0.01);
+
+        for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+            audio.addSample (channel, first + i, (float) (amplitude * envelope * value));
+    }
+}
+
+std::unique_ptr<juce::AudioFormatReader> wavReader (const juce::AudioBuffer<float>& audio)
+{
+    juce::MemoryBlock wav;
+    std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream> (wav, false);
+    auto writer = juce::WavAudioFormat().createWriterFor (out, juce::AudioFormatWriterOptions{}
+                                                                   .withSampleRate (testRate)
+                                                                   .withNumChannels (audio.getNumChannels())
+                                                                   .withBitsPerSample (24));
+    writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    writer.reset();
+    return std::unique_ptr<juce::AudioFormatReader> (juce::WavAudioFormat().createReaderFor (new juce::MemoryInputStream (wav, true), true));
+}
+
+std::vector<int> velocities (const std::vector<a2m::Note>& notes)
+{
+    std::vector<int> result;
+
+    for (const auto& note : notes)
+        result.push_back (note.velocity);
+
+    return result;
+}
+
+std::vector<int> estimate (const juce::AudioBuffer<float>& audio, std::vector<a2m::Note>& notes)
+{
+    const auto reader = wavReader (audio);
+    return reader != nullptr && a2m::estimateVelocities (*reader, notes) ? velocities (notes) : std::vector<int>();
+}
+
+struct VelocityEstimateTest final : juce::UnitTest
+{
+    VelocityEstimateTest() : juce::UnitTest ("estimateVelocities", "Audio2MIDI") {}
+
+    void runTest() override
+    {
+        beginTest ("soft, medium and loud notes of one pitch get velocities as far apart as they sound");
+        juce::AudioBuffer<float> audio (2, (int) (8 * testRate));
+        audio.clear();
+        std::vector<a2m::Note> notes;
+        const float levels[] = { 0.1f, 0.2f, 0.4f, 0.1f, 0.2f, 0.4f }; // 6 dB apart
+
+        for (int i = 0; i < 6; ++i)
+        {
+            addTone (audio, 69, 0.5 + i, 0.6, levels[i]);
+            notes.push_back ({ "acoustic_piano", 69, 0.5 + i, 1.1 + i, 1 });
+        }
+
+        const auto measured = estimate (audio, notes);
+        expectEquals ((int) measured.size(), 6);
+        // The median note gets 80; 6 dB is a factor 10^(6/40) in velocity.
+        for (int i = 0; i < 6; ++i)
+            expectWithinAbsoluteError (measured[(size_t) i], std::vector<int> { 57, 80, 113, 57, 80, 113 }[(size_t) i], 2);
+
+        beginTest ("the recording's gain doesn't change the estimate");
+        auto quieter = audio;
+        quieter.applyGain (0.5f);
+        auto again = notes;
+        expect (estimate (quieter, again) == measured);
+
+        beginTest ("onsets detected up to 30 ms early or 40 ms late give the same velocities");
+        for (const auto shift : { -0.03, 0.04 })
+        {
+            auto shifted = notes;
+
+            for (auto& note : shifted)
+            {
+                note.start += shift;
+                note.end += shift;
+            }
+
+            expect (estimate (audio, shifted) == measured);
+        }
+
+        beginTest ("a soft note under a louder one of its pitch still ringing gets the median, not a guess");
+        juce::AudioBuffer<float> repeated (1, (int) (6 * testRate));
+        repeated.clear();
+        std::vector<a2m::Note> repeats;
+        // Loud notes 6 dB apart, each followed 0.26 s later by a soft one while it still rings for 40 ms.
+        // Not phase-locked: 0.26 s is no whole number of periods of this pitch.
+        for (int i = 0; i < 16; ++i)
+        {
+            const auto start = 0.5 + i * 0.26;
+            addTone (repeated, 64, start, 0.3, i % 2 == 1 ? 0.05f : (i % 4 == 0 ? 0.2f : 0.4f));
+            repeats.push_back ({ "electric_piano", 64, start, start + 0.26, 1 });
+        }
+
+        const auto alternating = estimate (repeated, repeats);
+
+        for (size_t i = 0; i < alternating.size(); ++i)
+            expectWithinAbsoluteError (alternating[i], i % 2 == 1 ? 80 : (i % 4 == 0 ? 57 : 80), 3);
+
+        beginTest ("an instrument playing along leaks no dynamics into another's estimate");
+        juce::AudioBuffer<float> duet (1, (int) (8 * testRate));
+        duet.clear();
+        std::vector<a2m::Note> both;
+
+        for (int i = 0; i < 6; ++i)
+        {
+            addTone (duet, 60, 0.5 + i, 0.6, 0.2f);                       // steady
+            addTone (duet, 66, 0.5 + i, 0.6, i % 2 == 0 ? 0.6f : 0.05f); // loud, soft, ...
+            both.push_back ({ "acoustic_piano", 60, 0.5 + i, 1.1 + i, 1 });
+            both.push_back ({ "violin", 66, 0.5 + i, 1.1 + i, 2 });
+        }
+
+        const auto mixed = estimate (duet, both);
+
+        for (size_t i = 0; i < mixed.size(); i += 2)
+            expectWithinAbsoluteError (mixed[i], 80, 3);
+
+        for (size_t i = 1; i + 2 < mixed.size(); i += 4)
+            expectGreaterThan (mixed[i], mixed[i + 2] + 40);
+
+        beginTest ("a soft note an octave above a loud one gets its instrument's median, not the loud note's level");
+        juce::AudioBuffer<float> octave (1, (int) (8 * testRate));
+        octave.clear();
+        std::vector<a2m::Note> chord;
+
+        for (int i = 0; i < 6; ++i)
+        {
+            addTone (octave, 48, 0.5 + i, 0.6, 0.1f + 0.05f * (float) i);
+            chord.push_back ({ "acoustic_piano", 48, 0.5 + i, 1.1 + i, 1 });
+        }
+
+        addTone (octave, 60, 2.5, 0.6, 0.02f);
+        chord.push_back ({ "acoustic_piano", 60, 2.5, 3.1, 1 });
+        expectEquals (estimate (octave, chord).back(), 80);
+
+        beginTest ("silence, drums, open notes and tiny tracks keep the engine's velocity");
+        juce::AudioBuffer<float> silence (1, (int) (8 * testRate));
+        silence.clear();
+        auto quiet = notes;
+        expect (estimate (silence, quiet) == std::vector<int> (6, 0));
+        expect (a2m::withVelocities (engineStyleMidi(), quiet, 0.0).isEmpty());
+
+        std::vector<a2m::Note> sparse { { "violin", 69, 0.5, 1.1, 1 }, { "violin", 69, 2.5, 3.1, 1 },
+                                        { "drums", 36, 1.5, 1.51, 10 }, { "acoustic_piano", 69, 4.5, -1.0, 1 } };
+        expect (estimate (audio, sparse) == std::vector<int> (4, 0));
+
+        beginTest ("audio that can't be read gives no estimate");
+        const auto junk = juce::File::createTempFile (".wav");
+        junk.replaceWithText ("not audio");
+        auto unread = notes;
+        expect (! a2m::estimateVelocities (junk, unread));
+        junk.deleteFile();
+    }
+};
+
+// An engine-style file with a tempo change, the bar offset marker and repeated pitches:
+// `pianoTicks` are the piano's onsets on pitch 60, each 30 ticks long.
+juce::MemoryBlock tempoChangeMidi (const std::vector<int>& pianoTicks)
+{
+    juce::MidiMessageSequence conductor, piano, drums;
+    conductor.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4));
+    conductor.addEvent (juce::MidiMessage::textMetaEvent (6, "muscriptor:bar_offset=0.5000"));
+    conductor.addEvent (juce::MidiMessage::tempoMetaEvent (500000));
+    conductor.addEvent (juce::MidiMessage::tempoMetaEvent (1000000), 1920.0); // 120 bpm, then 60 from bar 2
+
+    for (auto* track : { &piano, &drums })
+    {
+        track->addEvent (juce::MidiMessage::textMetaEvent (3, track == &piano ? "acoustic piano" : "drums"));
+        track->addEvent (juce::MidiMessage::programChange (track == &piano ? 1 : 10, 0));
+        track->addEvent (juce::MidiMessage::tempoMetaEvent (500000)); // the engine repeats the tempo in every track
+        track->addEvent (juce::MidiMessage::tempoMetaEvent (1000000), 1920.0);
+    }
+
+    for (const auto tick : pianoTicks)
+    {
+        piano.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), tick);
+        piano.addEvent (juce::MidiMessage::noteOff (1, 60), tick + 30.0);
+    }
+
+    piano.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 480.0);
+    piano.addEvent (juce::MidiMessage::noteOff (1, 64), 960.0);
+    drums.addEvent (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 100), 0.0);
+    drums.addEvent (juce::MidiMessage::noteOff (10, 36, (juce::uint8) 0), 15.0);
+
+    juce::MidiFile file;
+    file.setTicksPerQuarterNote (480);
+
+    for (auto* track : { &conductor, &piano, &drums })
+    {
+        track->updateMatchedPairs();
+        file.addTrack (*track);
+    }
+
+    juce::MemoryOutputStream out;
+    file.writeTo (out, 1);
+    return out.getMemoryBlock();
+}
+
+// Seconds on the audio's clock of a tick in tempoChangeMidi: 0.5 s bar offset taken out, `delay` put back.
+double audioSeconds (int tick, double delay)
+{
+    const auto seconds = tick <= 1920 ? tick / 960.0 : 2.0 + (tick - 1920) / 480.0;
+    return seconds - 0.5 + delay;
+}
+
+struct WithVelocitiesTest final : juce::UnitTest
+{
+    WithVelocitiesTest() : juce::UnitTest ("withVelocities", "Audio2MIDI") {}
+
+    static std::vector<int> fileVelocities (const juce::MemoryBlock& midi, int track)
+    {
+        std::vector<int> result;
+        const auto file = readMidi (midi); // outlives the loop, unlike a temporary in its range
+
+        for (const auto* event : *file.getTrack (track))
+            if (event->message.isNoteOn())
+                result.push_back (event->message.getVelocity());
+
+        return result;
+    }
+
+    // The events of `midi` with every note-on at velocity 100, as bytes: equal for files that only differ in velocity.
+    static juce::MemoryBlock withoutVelocities (const juce::MemoryBlock& midi)
+    {
+        auto file = readMidi (midi);
+        juce::MidiFile flat;
+        flat.setTicksPerQuarterNote (file.getTimeFormat());
+
+        for (int t = 0; t < file.getNumTracks(); ++t)
+        {
+            juce::MidiMessageSequence track (*file.getTrack (t));
+
+            for (auto* event : track)
+                if (event->message.isNoteOn())
+                    event->message.setVelocity (100.0f / 127.0f);
+
+            flat.addTrack (track);
+        }
+
+        juce::MemoryOutputStream out;
+        flat.writeTo (out, 1);
+        return out.getMemoryBlock();
+    }
+
+    void runTest() override
+    {
+        constexpr auto delay = 0.03;
+        const std::vector<int> ticks { 0, 480, 960, 1000, 1920, 2400, 2880 }; // the last two after the tempo change
+        const std::vector<int> estimated { 30, 50, 70, 90, 110, 127, 64 };
+        std::vector<a2m::Note> notes;
+
+        for (size_t i = 0; i < ticks.size(); ++i)
+            notes.push_back ({ "acoustic_piano", 60, audioSeconds (ticks[i], delay), audioSeconds (ticks[i] + 30, delay), 1, estimated[i] });
+
+        notes.push_back ({ "acoustic_piano", 64, audioSeconds (480, delay), audioSeconds (960, delay), 1, 99 });
+        notes.push_back ({ "drums", 36, audioSeconds (0, delay), audioSeconds (15, delay), 10, 0 });
+
+        beginTest ("each note-on gets its streamed note's velocity, through a tempo change and the bar offset");
+        const auto original = tempoChangeMidi (ticks);
+        const auto patched = a2m::withVelocities (original, notes, delay);
+        expect (fileVelocities (patched, 1) == std::vector<int> { 30, 50, 99, 70, 90, 110, 127, 64 });
+        expect (fileVelocities (patched, 2) == std::vector<int> { 100 }); // drums keep the engine's
+
+        beginTest ("no other byte changes: timing, pitches, channels, tempo, marker and note-offs stay");
+        expectEquals ((int) patched.getSize(), (int) original.getSize());
+        int changed = 0;
+
+        for (size_t i = 0; i < original.getSize(); ++i)
+            changed += original[i] != patched[i] ? 1 : 0;
+
+        expectEquals (changed, 8);
+        expect (withoutVelocities (patched) == withoutVelocities (original));
+
+        auto fixed = notes;
+
+        for (auto& note : fixed)
+            note.velocity = note.velocity > 0 ? 100 : 0;
+
+        expect (a2m::withVelocities (patched, fixed, delay) == original); // setting 100 back restores every byte
+
+        beginTest ("parts split from it and the preview's notes carry the same velocities");
+        const auto parts = a2m::splitParts (patched);
+        expectEquals ((int) parts.size(), 3);
+        expect (fileVelocities (parts[1].midi, 1) == fileVelocities (patched, 1));
+        auto all = readMidi (patched);
+        all.convertTimestampTicksToSeconds();
+        expectEquals (a2m::midiNotes (all)[2].velocity, 99);
+
+        beginTest ("an aligned file where the engine dropped one of two notes on one onset pairs the rest by time");
+        // Aligned: the notes at 960 and 1000 snapped onto 960, where the engine keeps only the last.
+        const auto aligned = a2m::withVelocities (tempoChangeMidi ({ 0, 480, 960, 1920, 2400, 2880 }), notes, delay);
+        expect (fileVelocities (aligned, 1) == std::vector<int> { 30, 50, 99, 90, 110, 127, 64 });
+
+        beginTest ("a file with more notes than were streamed, or one that doesn't parse, is left alone");
+        const auto crowded = a2m::withVelocities (tempoChangeMidi ({ 0, 240, 480, 720, 960, 1200, 1440, 1920 }), notes, delay);
+        expect (fileVelocities (crowded, 1) == std::vector<int> { 100, 100, 100, 99, 100, 100, 100, 100, 100 });
+        expect (a2m::withVelocities (juce::MemoryBlock ("MThd", 4), notes, delay).isEmpty());
+        auto truncated = original;
+        truncated.setSize (original.getSize() - 5);
+        expect (a2m::withVelocities (truncated, notes, delay).isEmpty());
+
+        beginTest ("a finished result writes the estimated version next to the fixed one");
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Audio2MidiTests-" + juce::Uuid().toString());
+        a2m::Status result;
+        result.midi = original;
+        result.estimatedMidi = patched;
+        const auto done = a2m::finishedStatus (result, dir, "Song");
+        expectEquals ((int) done.estimatedParts.size(), 3);
+        expect (done.estimatedAlignedParts.empty());
+        juce::MemoryBlock written;
+        done.estimatedParts[1].file.loadFileAsData (written);
+        expect (fileVelocities (written, 1) == fileVelocities (patched, 1));
+        juce::MemoryBlock fixedPart;
+        done.parts[1].file.loadFileAsData (fixedPart);
+        expect (fileVelocities (fixedPart, 1) == std::vector<int> (8, 100));
+        dir.deleteRecursively();
+    }
+};
+
 SplitPartsTest splitPartsTest;
 StreamTest streamTest;
+VelocityEstimateTest velocityEstimateTest;
+WithVelocitiesTest withVelocitiesTest;
 
 int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, const juce::String& model)
 {
@@ -284,6 +623,45 @@ int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, 
         std::cout << "  aligned " << part.name << ": " << onGrid << "/" << onsets << " onsets on the grid" << std::endl;
     }
 
+    // Estimated velocities: one value per note, the same raw and aligned.
+    if (last.estimatedMidi.isEmpty())
+        std::cout << "  velocity: no estimate" << std::endl;
+    else
+    {
+        const auto notesOf = [] (const juce::MemoryBlock& midi)
+        {
+            std::map<std::pair<juce::String, int>, std::vector<int>> velocities;
+
+            for (const auto& note : [&] { auto file = readMidi (midi); file.convertTimestampTicksToSeconds(); return a2m::midiNotes (file); }())
+                velocities[{ note.instrument, note.pitch }].push_back (note.velocity);
+
+            return velocities;
+        };
+
+        const auto raw = notesOf (last.estimatedMidi);
+        int pitched = 0, measured = 0, differ = 0;
+        juce::Array<int> spread;
+
+        for (const auto& [key, velocities] : raw)
+            if (key.first != "drums")
+                for (const auto velocity : velocities)
+                {
+                    ++pitched;
+                    measured += velocity != 80 && velocity != 100 ? 1 : 0; // neither fallback nor untouched
+                    spread.addIfNotAlreadyThere (velocity);
+                }
+
+        if (! last.estimatedAlignedMidi.isEmpty())
+            for (const auto& [key, velocities] : notesOf (last.estimatedAlignedMidi))
+                if (const auto found = raw.find (key); found != raw.end() && found->second.size() == velocities.size())
+                    differ += found->second != velocities ? 1 : 0;
+
+        ok = ok && differ == 0;
+        std::cout << "  velocity: " << pitched << " pitched notes, " << measured << " measured (not 80 or 100), " << spread.size()
+                  << " distinct velocities, " << differ << " pitches differing raw vs aligned"
+                  << (measured * 10 < pitched ? "  (MOSTLY DEFAULTS)" : "") << std::endl;
+    }
+
     if (! instruments.isEmpty())
         for (size_t i = 1; i < last.parts.size(); ++i)
         {
@@ -312,9 +690,36 @@ int main (int argc, char* argv[])
         return runEndToEnd (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), instruments, model);
     }
 
+    // Times the estimate on real audio with a dense made-up part: eight notes a second on two instruments.
+    // It shows the cost of reading and analysing, not whether the velocities are right.
+    if (argc == 3 && juce::String (argv[1]) == "--velocity-bench")
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        const std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2])));
+
+        if (reader == nullptr)
+            return 1;
+
+        const auto seconds = (double) reader->lengthInSamples / reader->sampleRate;
+        std::vector<a2m::Note> notes;
+
+        for (int i = 0; i * 0.125 < seconds; ++i)
+            notes.push_back ({ i % 2 == 0 ? "electric_bass" : "acoustic_piano", (i % 2 == 0 ? 36 : 60) + (i * 7) % 12, i * 0.125, i * 0.125 + 0.2, 1 });
+
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        a2m::estimateVelocities (*reader, notes);
+        const auto elapsed = (juce::Time::getMillisecondCounterHiRes() - started) / 1000.0;
+        const auto given = std::count_if (notes.begin(), notes.end(), [] (const a2m::Note& note) { return note.velocity > 0; });
+        const auto measured = std::count_if (notes.begin(), notes.end(), [] (const a2m::Note& note) { return note.velocity > 0 && note.velocity != 80; });
+        std::cout << notes.size() << " notes over " << juce::String (seconds, 1) << " s of audio: " << juce::String (elapsed, 2) << " s, "
+                  << given << " with a velocity, " << measured << " of them other than the fallback 80" << std::endl;
+        return 0;
+    }
+
     juce::UnitTestRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runTests ({ &splitPartsTest, &streamTest });
+    runner.runTests ({ &splitPartsTest, &streamTest, &velocityEstimateTest, &withVelocitiesTest });
 
     int failures = 0;
 

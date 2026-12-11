@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 #include <juce_events/juce_events.h>
 
@@ -31,6 +32,7 @@ struct Note
     int pitch = 0;
     double start = 0.0, end = -1.0; // end stays negative until the stream closes the note
     int channel = 1;                // the instrument's MIDI channel in the finished file: 10 for drums
+    int velocity = 0;               // 1-127 once estimated from the audio (or read from a file), 0 for none
 };
 
 struct Status
@@ -45,7 +47,10 @@ struct Status
     std::vector<Part> parts;        // when done: all parts first, then one per instrument
     std::vector<Part> alignedParts; // the same, snapped to the beat grid; empty when that failed
     juce::String alignError;        // why alignedParts is empty
-    juce::MemoryBlock midi, alignedMidi; // what the parts were split from
+    juce::MemoryBlock midi, alignedMidi; // what the parts were split from, as the engine wrote them (velocity 100)
+    // The same with velocities estimated from the audio; empty when there is no estimate.
+    std::vector<Part> estimatedParts, estimatedAlignedParts;
+    juce::MemoryBlock estimatedMidi, estimatedAlignedMidi;
 };
 
 /** One MIDI file per part, as written by splitParts(). */
@@ -72,9 +77,24 @@ double barOffset (const juce::MidiFile& file);
 /** Writes splitParts (midi) into `dir` as "<baseName> - <part>.mid", appending one Part per file. */
 juce::Result writeParts (const juce::MemoryBlock& midi, const juce::File& dir, const juce::String& baseName, std::vector<Part>& parts);
 
-/** A finished transcription: `midi` (and `alignedMidi`, when not empty) written as part files under `dir`. */
-Status finishedStatus (const juce::MemoryBlock& midi, const juce::MemoryBlock& alignedMidi, const juce::String& alignError,
-                       const juce::File& dir, const juce::String& baseName);
+/** A finished transcription: `result`'s midi, alignedMidi, estimatedMidi and estimatedAlignedMidi (those not empty)
+    written as part files under `dir`, with the parts and message filled in. */
+Status finishedStatus (Status result, const juce::File& dir, const juce::String& baseName);
+
+/** Sets each note's velocity from how strongly it starts in `audio`: the level of its pitch's partials
+    just after the onset, relative to the other notes of its instrument (median 80). A relative estimate, not
+    the performed velocity. Drums, instruments with fewer than four measurable notes and notes still
+    open keep 0 (no estimate); a note that can't be measured (silent, masked by another note's
+    partials or by its pitch still ringing, no room before the next onset of its pitch) gets its
+    instrument's median.
+    False when the audio can't be read or the calling thread is asked to exit. */
+bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& notes);
+bool estimateVelocities (const juce::File& audio, std::vector<Note>& notes);
+
+/** `midi`, an engine MIDI file, with each note-on's velocity byte set from its streamed note in `notes`;
+    no other byte changes. Notes pair up per instrument and pitch in onset order, or by onset time
+    where the engine dropped some (`onsetDelay` is the beat grid's). Empty when no velocity was set. */
+juce::MemoryBlock withVelocities (const juce::MemoryBlock& midi, const std::vector<Note>& notes, double onsetDelay);
 
 /** The JSON body for POST /export that rewrites `notes` with every onset and release snapped to `beatGrid`. */
 juce::String alignRequest (const std::vector<Note>& notes, const juce::var& beatGrid);

@@ -1,5 +1,9 @@
 #include "Transcription.h"
 
+#include <complex>
+#include <map>
+#include <numeric>
+
 namespace a2m
 {
 namespace
@@ -65,6 +69,147 @@ juce::File findUvx()
 
     return {};
 }
+
+// A track's instrument, named the way the stream names it.
+juce::String instrumentName (const juce::MidiMessage& trackName)
+{
+    return trackName.getTextFromTextMetaEvent().trim().toLowerCase().replaceCharacter (' ', '_');
+}
+
+// Where every note-on's velocity byte sits in a standard MIDI file, keyed by track and pitch, in file
+// order. Walks the chunks and running status the way juce::MidiFile reads them; nullopt if they don't parse.
+using VelocityBytes = std::map<std::pair<int, int>, std::vector<size_t>>;
+
+std::optional<VelocityBytes> velocityBytes (const juce::MemoryBlock& midi, int& tracks)
+{
+    const auto* data = static_cast<const juce::uint8*> (midi.getData());
+    const auto size = midi.getSize();
+    const auto u32 = [data] (size_t at) { return (size_t) data[at] << 24 | (size_t) data[at + 1] << 16 | (size_t) data[at + 2] << 8 | data[at + 3]; };
+    const auto readLength = [data] (size_t& at, size_t end) -> std::optional<size_t>
+    {
+        size_t value = 0;
+
+        for (int n = 0; n < 4 && at < end; ++n)
+        {
+            const auto byte = data[at++];
+            value = value << 7 | (byte & 0x7f);
+
+            if ((byte & 0x80) == 0)
+                return value;
+        }
+
+        return std::nullopt;
+    };
+
+    if (size < 14 || std::memcmp (data, "MThd", 4) != 0 || u32 (4) < 6 || 8 + u32 (4) > size)
+        return std::nullopt;
+
+    const auto chunks = (int) (data[10] << 8 | data[11]);
+    auto chunk = 8 + u32 (4);
+    VelocityBytes found;
+    tracks = 0;
+
+    for (int i = 0; i < chunks; ++i)
+    {
+        if (chunk + 8 > size || chunk + 8 + u32 (chunk + 4) > size)
+            return std::nullopt;
+
+        const auto end = chunk + 8 + u32 (chunk + 4);
+
+        if (std::memcmp (data + chunk, "MTrk", 4) == 0)
+        {
+            juce::uint8 status = 0;
+
+            for (auto at = chunk + 8; at < end;)
+            {
+                if (! readLength (at, end).has_value())
+                    return std::nullopt;
+
+                if (at >= end)
+                    break;
+
+                const auto first = data[at];
+
+                if (first == 0xff || first == 0xf0 || first == 0xf7) // meta event or sysex: skip by its length
+                {
+                    at += first == 0xff ? 2 : 1;
+                    const auto length = readLength (at, end);
+
+                    if (! length.has_value() || at + *length > end)
+                        return std::nullopt;
+
+                    at += *length;
+                    continue;
+                }
+
+                if (first > 0xf0)
+                    return std::nullopt;
+
+                if ((first & 0x80) != 0)
+                {
+                    status = first;
+                    ++at;
+                }
+                else if (status == 0)
+                {
+                    return std::nullopt;
+                }
+
+                const auto dataBytes = (status & 0xe0) == 0xc0 ? 1u : 2u; // program change and channel pressure take one
+
+                if (at + dataBytes > end)
+                    return std::nullopt;
+
+                if ((status & 0xf0) == 0x90 && data[at + 1] > 0) // velocity 0 is a note-off
+                    found[{ tracks, data[at] }].push_back (at + 1);
+
+                at += dataBytes;
+            }
+
+            ++tracks;
+        }
+
+        chunk = end;
+    }
+
+    return found;
+}
+
+double pitchFrequency (int pitch) { return 440.0 * std::pow (2.0, (pitch - 69) / 12.0); }
+
+// The amplitude of a sinusoid at `frequency` in `x`, through a Hann window: dividing by the window's
+// sum makes frames of any length comparable.
+double partialAmplitude (const float* x, int samples, double frequency, double sampleRate)
+{
+    const auto step = juce::MathConstants<double>::twoPi * frequency / sampleRate;
+    const auto windowStep = juce::MathConstants<double>::twoPi / juce::jmax (1, samples - 1);
+    const std::complex<double> rotation (std::cos (step), -std::sin (step)), windowRotation (std::cos (windowStep), std::sin (windowStep));
+    std::complex<double> phasor (1.0, 0.0), windowPhasor (1.0, 0.0), sum;
+    auto weights = 0.0;
+
+    for (int i = 0; i < samples; ++i)
+    {
+        const auto weight = 0.5 - 0.5 * windowPhasor.real();
+        sum += weight * (double) x[i] * phasor;
+        weights += weight;
+        phasor *= rotation;
+        windowPhasor *= windowRotation;
+    }
+
+    return weights > 0.0 ? 2.0 * std::abs (sum) / weights : 0.0;
+}
+
+// A note's level from its partials `harmonics`, each scaled by its number: a spectrum that falls off
+// as 1/h reads the same whichever partials are left after masking.
+double partialsLevel (const float* x, int samples, double f0, double sampleRate, const std::vector<int>& harmonics)
+{
+    auto power = 0.0;
+
+    for (const auto h : harmonics)
+        power += juce::square (h * partialAmplitude (x, samples, h * f0, sampleRate));
+
+    return std::sqrt (power / (double) harmonics.size());
+}
 } // namespace
 
 const juce::StringArray& instrumentNames()
@@ -129,11 +274,11 @@ std::vector<Note> midiNotes (const juce::MidiFile& file)
             const auto& message = event->message;
 
             if (message.isTrackNameEvent())
-                instrument = message.getTextFromTextMetaEvent().trim().toLowerCase().replaceCharacter (' ', '_');
+                instrument = instrumentName (message);
             else if (message.isNoteOn())
                 notes.push_back ({ instrument, message.getNoteNumber(), message.getTimeStamp(),
                                    event->noteOffObject != nullptr ? event->noteOffObject->message.getTimeStamp() : -1.0,
-                                   message.getChannel() });
+                                   message.getChannel(), message.getVelocity() });
         }
     }
 
@@ -175,17 +320,12 @@ juce::Result writeParts (const juce::MemoryBlock& midi, const juce::File& dir, c
     return juce::Result::ok();
 }
 
-Status finishedStatus (const juce::MemoryBlock& midi, const juce::MemoryBlock& alignedMidi, const juce::String& alignError,
-                       const juce::File& dir, const juce::String& baseName)
+Status finishedStatus (Status done, const juce::File& dir, const juce::String& baseName)
 {
-    Status done;
     done.stage = Status::Stage::done;
     done.progress = 1.0;
-    done.midi = midi;
-    done.alignedMidi = alignedMidi;
-    done.alignError = alignError;
 
-    if (const auto written = writeParts (midi, dir, baseName, done.parts); written.failed())
+    if (const auto written = writeParts (done.midi, dir, baseName, done.parts); written.failed())
     {
         done.stage = Status::Stage::failed;
         done.message = written.getErrorMessage();
@@ -204,14 +344,255 @@ Status finishedStatus (const juce::MemoryBlock& midi, const juce::MemoryBlock& a
                        .replace ("%notes%", juce::String (done.notes))
                        .replace ("%parts%", juce::String (done.parts.size() - 1));
 
-    if (! alignedMidi.isEmpty())
-        if (const auto written = writeParts (alignedMidi, dir.getChildFile ("Aligned"), baseName, done.alignedParts); written.failed())
+    if (! done.alignedMidi.isEmpty())
+        if (const auto written = writeParts (done.alignedMidi, dir.getChildFile ("Aligned"), baseName, done.alignedParts); written.failed())
         {
             done.alignError = written.getErrorMessage();
             done.alignedParts.clear();
         }
 
+    // Optional like the aligned version: without them the engine's fixed velocities are all there is.
+    const auto writeEstimate = [&] (const juce::MemoryBlock& midi, const juce::File& folder, std::vector<Part>& parts)
+    {
+        if (! midi.isEmpty() && writeParts (midi, folder, baseName, parts).failed())
+            parts.clear();
+    };
+
+    const auto estimates = dir.getChildFile ("Estimated velocity");
+    writeEstimate (done.estimatedMidi, estimates, done.estimatedParts);
+    writeEstimate (done.estimatedAlignedMidi, estimates.getChildFile ("Aligned"), done.estimatedAlignedParts);
     return done;
+}
+
+bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& notes)
+{
+    const auto sampleRate = audio.sampleRate;
+    const auto channels = (int) audio.numChannels;
+
+    if (sampleRate <= 0.0 || channels <= 0)
+        return false;
+
+    std::vector<size_t> order (notes.size());
+    std::iota (order.begin(), order.end(), size_t { 0 });
+    std::stable_sort (order.begin(), order.end(), [&] (size_t a, size_t b) { return notes[a].start < notes[b].start; });
+    std::vector<double> starts;
+
+    for (const auto i : order)
+        starts.push_back (notes[i].start);
+
+    // Per note: the level of its partials after the onset; 0 when it can't be measured, -1 when it takes no part.
+    std::vector<double> levels (notes.size(), -1.0);
+    juce::AudioBuffer<float> buffer;
+    std::vector<int> harmonics;
+    std::vector<double> sounding; // partials of the other notes heard around the onset
+
+    for (size_t i = 0; i < notes.size(); ++i)
+    {
+        if (juce::Thread::currentThreadShouldExit())
+            return false;
+
+        auto& note = notes[i];
+        note.velocity = 0;
+        const auto f0 = pitchFrequency (note.pitch);
+
+        // Drums keep the engine's velocity: their hits have no pitch to follow.
+        if (note.instrument == "drums" || note.end < note.start || ! juce::isPositiveAndBelow (note.pitch, 128) || f0 >= 0.45 * sampleRate)
+            continue;
+
+        levels[i] = 0.0;
+
+        // Streamed onsets can be a little late, so frames start up to 30 ms after the onset; what rang
+        // before is measured up to 20 ms before it, in case the onset is early.
+        const auto from = note.start, to = note.start + 0.03, preEnd = note.start - 0.02;
+        auto length = juce::jlimit (0.046, 0.12, 16.0 / f0); // 16 periods keep neighbours a tone away apart
+        auto end = to + length;                               // where the last frame ends
+        auto previous = -1.0e9;                               // the last earlier onset of this pitch on this instrument
+        const auto first = std::lower_bound (starts.begin(), starts.end(), note.start - 10.0) - starts.begin();
+        const auto last = std::lower_bound (starts.begin(), starts.end(), end) - starts.begin();
+
+        for (auto k = first; k < last; ++k)
+            if (const auto& other = notes[order[(size_t) k]]; &other != &note && other.pitch == note.pitch && other.instrument == note.instrument)
+            {
+                if (other.start > note.start + 0.005)
+                    end = std::min (end, other.start - 0.005); // frames stop before the next attack of this pitch
+                else if (other.start < note.start - 0.005)
+                    previous = std::max (previous, other.start);
+            }
+
+        length = std::min (length, end - from);
+        const auto preLength = std::min (length, preEnd - previous - 0.03); // after the last attack of this pitch
+
+        if (length < 0.02 || preLength < 0.01)
+            continue;
+
+        sounding.clear();
+
+        for (auto k = first; k < last; ++k)
+        {
+            const auto& other = notes[order[(size_t) k]];
+
+            if (&other == &note || other.instrument == "drums" || (other.pitch == note.pitch && other.instrument == note.instrument))
+                continue;
+
+            if (other.start < end && (other.end < other.start || other.end > preEnd - preLength))
+                for (int h = 1; h <= 4; ++h)
+                    sounding.push_back (h * pitchFrequency (other.pitch));
+        }
+
+        const auto masked = [&] (double frequency)
+        {
+            const auto tolerance = std::max (0.03 * frequency, 2.0 / length); // the window's main lobe
+            return std::any_of (sounding.begin(), sounding.end(), [&] (double f) { return std::abs (f - frequency) < tolerance; });
+        };
+
+        // Without a fundamental of its own, e.g. an octave above another note, the level would be the other note's.
+        if (masked (f0))
+            continue;
+
+        harmonics.clear();
+
+        for (int h = 1; h <= 4 && h * f0 < 0.45 * sampleRate; ++h)
+            if (! masked (h * f0))
+                harmonics.push_back (h);
+
+        const auto readStart = (juce::int64) std::floor ((preEnd - preLength) * sampleRate);
+        const auto samples = (int) std::ceil ((end - preEnd + preLength) * sampleRate);
+        buffer.setSize (channels, samples, false, false, true);
+
+        if (! audio.read (buffer.getArrayOfWritePointers(), channels, readStart, samples))
+            return false;
+
+        for (int channel = 1; channel < channels; ++channel)
+            buffer.addFrom (0, 0, buffer, channel, 0, samples);
+
+        buffer.applyGain (0, 0, samples, 1.0f / (float) channels);
+        const auto* mono = buffer.getReadPointer (0);
+        const auto pre = (int) std::round (preLength * sampleRate);
+        const auto onset = (int) std::round ((from - preEnd + preLength) * sampleRate);
+        const auto frame = (int) std::round (length * sampleRate);
+        const auto lastFrame = onset + (int) std::round ((to - from) * sampleRate);
+        const auto before = partialsLevel (mono, pre, f0, sampleRate, harmonics);
+        auto peak = 0.0;
+
+        for (auto at = onset; at <= lastFrame && at + frame <= samples; at += (int) std::round (0.01 * sampleRate))
+            peak = std::max (peak, partialsLevel (mono + at, frame, f0, sampleRate, harmonics));
+
+        // A note still ringing at this pitch adds to the level with a phase that can't be told apart from
+        // the new attack's, so only an attack that at least doubles it is measured. Below -80 dBFS, or far
+        // under everything else playing, it is too faint to rank.
+        const auto everything = buffer.getRMSLevel (0, onset, samples - onset);
+        levels[i] = peak > 1.0e-4 && peak >= 2.0 * before && peak > 0.03 * everything ? peak : 0.0;
+    }
+
+    std::map<juce::String, std::vector<double>> decibels;
+
+    for (size_t i = 0; i < notes.size(); ++i)
+        if (levels[i] > 0.0)
+            decibels[notes[i].instrument].push_back (juce::Decibels::gainToDecibels (levels[i]));
+
+    for (auto& [instrument, values] : decibels)
+    {
+        // Too few notes to tell what loud is for this instrument.
+        if (values.size() < 4)
+            continue;
+
+        std::nth_element (values.begin(), values.begin() + (std::ptrdiff_t) (values.size() / 2), values.end());
+        const auto median = values[values.size() / 2];
+
+        // General MIDI and DLS synths play velocity v at 40 log10 (v / 127) dB, so velocities a factor
+        // 10^(d / 40) apart sound d dB apart, as the notes did in the audio.
+        for (size_t i = 0; i < notes.size(); ++i)
+            if (notes[i].instrument == instrument && levels[i] >= 0.0)
+                notes[i].velocity = levels[i] > 0.0 ? juce::jlimit (20, 127, juce::roundToInt (80.0 * std::pow (10.0, (juce::Decibels::gainToDecibels (levels[i]) - median) / 40.0)))
+                                                    : 80;
+    }
+
+    return true;
+}
+
+bool estimateVelocities (const juce::File& audio, std::vector<Note>& notes)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (audio));
+    return reader != nullptr && estimateVelocities (*reader, notes);
+}
+
+juce::MemoryBlock withVelocities (const juce::MemoryBlock& midi, const std::vector<Note>& notes, double onsetDelay)
+{
+    juce::MemoryInputStream in (midi, false);
+    juce::MidiFile file;
+    int tracks = 0;
+    const auto bytes = velocityBytes (midi, tracks);
+
+    if (! bytes.has_value() || ! file.readFrom (in) || file.getTimeFormat() <= 0 || tracks != file.getNumTracks())
+        return {};
+
+    const auto offset = barOffset (file);
+    file.convertTimestampTicksToSeconds(); // through the tempo map
+
+    std::map<std::pair<juce::String, int>, std::vector<const Note*>> streamed;
+
+    for (const auto& note : notes)
+        if (note.end >= note.start) // the engine only writes closed notes
+            streamed[{ note.instrument, note.pitch }].push_back (&note);
+
+    for (auto& [key, group] : streamed)
+        std::stable_sort (group.begin(), group.end(), [] (const Note* a, const Note* b) { return a->start < b->start; });
+
+    juce::MemoryBlock result (midi);
+    auto* data = static_cast<juce::uint8*> (result.getData());
+    auto set = false;
+
+    for (int track = 0; track < file.getNumTracks(); ++track)
+    {
+        juce::String instrument;
+        std::map<int, std::vector<double>> onsets; // per pitch, on the audio's clock
+
+        for (const auto* event : *file.getTrack (track))
+            if (event->message.isTrackNameEvent())
+                instrument = instrumentName (event->message);
+            else if (event->message.isNoteOn())
+                onsets[event->message.getNoteNumber()].push_back (event->message.getTimeStamp() - offset + onsetDelay);
+
+        for (const auto& [pitch, times] : onsets)
+        {
+            const auto group = streamed.find ({ instrument, pitch });
+            const auto at = bytes->find ({ track, pitch });
+
+            // More notes than were streamed: the file isn't the stream's, so nothing to pair them with.
+            if (group == streamed.end() || at == bytes->end() || at->second.size() != times.size() || times.size() > group->second.size())
+                continue;
+
+            const auto& candidates = group->second;
+
+            for (size_t k = 0, next = 0; k < times.size(); ++k)
+            {
+                // The nearest onset that leaves one candidate for each later note, so equal counts pair in order.
+                const auto lastCandidate = candidates.size() - (times.size() - k);
+                const auto distance = [&] (size_t c, size_t to) { return std::abs (candidates[c]->start - times[to]); };
+                auto best = next;
+
+                for (auto c = next + 1; c <= lastCandidate; ++c)
+                    if (distance (c, k) <= distance (best, k))
+                        best = c;
+
+                // Of notes the engine put on one onset it kept the last: later ones nearer this onset than the next.
+                while (best < lastCandidate && (k + 1 == times.size() || distance (best + 1, k) < distance (best + 1, k + 1)))
+                    ++best;
+
+                next = best + 1;
+
+                if (const auto velocity = candidates[best]->velocity; velocity > 0)
+                {
+                    data[at->second[k]] = (juce::uint8) juce::jlimit (1, 127, velocity);
+                    set = true;
+                }
+            }
+        }
+    }
+
+    return set ? result : juce::MemoryBlock();
 }
 
 juce::String alignRequest (const std::vector<Note>& notes, const juce::var& beatGrid)
@@ -543,16 +924,26 @@ void TranscriptionJob::run()
         return;
     }
 
-    juce::MemoryBlock aligned;
-    juce::String alignError;
+    Status result;
+    result.midi = *state.midi;
 
     if (! state.beatGrid.isObject())
-        alignError = TRANS ("No beat was found in this audio.");
-    else if (const auto result = align (state, aligned); result.failed())
-        alignError = result.getErrorMessage();
+        result.alignError = TRANS ("No beat was found in this audio.");
+    else if (const auto aligned = align (state, result.alignedMidi); aligned.failed())
+        result.alignError = aligned.getErrorMessage();
+
+    // On this thread, never the host's audio thread. Without an estimate the fixed velocities stay.
+    if (estimateVelocities (audio, state.notes))
+    {
+        const auto onsetDelay = static_cast<double> (state.beatGrid["onset_delay"]);
+        result.estimatedMidi = withVelocities (result.midi, state.notes, onsetDelay);
+
+        if (! result.estimatedMidi.isEmpty() && ! result.alignedMidi.isEmpty())
+            result.estimatedAlignedMidi = withVelocities (result.alignedMidi, state.notes, onsetDelay);
+    }
 
     if (! threadShouldExit())
-        publish (finishedStatus (*state.midi, aligned, alignError, outputDir, audio.getFileNameWithoutExtension()));
+        publish (finishedStatus (std::move (result), outputDir, audio.getFileNameWithoutExtension()));
 }
 
 juce::Result TranscriptionJob::transcribe (StreamState& state)

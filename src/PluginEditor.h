@@ -100,6 +100,7 @@ private:
     int shownModel = -1; // the processor's model as modelBox last showed it
     juce::StringArray shownInstruments; // the processor's instruments as instrumentsButton last showed them
     juce::ToggleButton alignButton { TRANS ("Align to beats") };
+    juce::ToggleButton velocityButton { TRANS ("Estimated velocity") };
     juce::Slider mixSlider { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label positionLabel;
     juce::ProgressBar progressBar { progress };

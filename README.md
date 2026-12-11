@@ -68,7 +68,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-JUCE 9.0.5 is fetched by CMake. The VST3 and AU are copied to `~/Library/Audio/Plug-Ins` after building. Rescan plugins in your DAW.
+JUCE 9.0.5 is fetched by CMake. The VST3 and AU are copied to `~/Library/Audio/Plug-Ins` after building; configure with `-DAUDIO2MIDI_COPY_PLUGINS=OFF` to leave the installed ones alone. Rescan plugins in your DAW.
 
 ## Use
 
@@ -79,23 +79,41 @@ JUCE 9.0.5 is fetched by CMake. The VST3 and AU are copied to `~/Library/Audio/P
 4. Press **Transcribe**. The notes appear in the piano roll while the song is transcribed. The first run takes a few minutes while the engine and weights download.
 5. Select a part and press **Play** to hear it. The preview plays through the track: the slider mixes the original audio with the MIDI, played by macOS's built-in General MIDI sounds. Click the piano roll to jump, and drag the window's corner to enlarge it. Some DAWs, such as Logic Pro, only run a track's plugins while the transport plays; the plugin tells you when that is the case.
 6. Turn on **Align to beats** to snap every note to the detected beat grid. Leave it off to keep the performance as played.
-7. Drag **All parts** or a single instrument into your DAW. **Show files** opens the MIDI files.
-8. Pick a theme in the top-right menu: **Default** or **Graphite**, a near-black look with outlined controls. The choice applies to every instance.
+7. **Estimated velocity** (on by default) gives each note a velocity from how strongly it starts in the audio, compared with the other notes of its instrument. Turn it off for the engine's fixed velocity of 100. Both versions are kept, so you can switch at any time. See [Velocity estimates](#velocity-estimates) for what it can and cannot tell.
+8. Drag **All parts** or a single instrument into your DAW. **Show files** opens the MIDI files.
+9. Pick a theme in the top-right menu: **Default** or **Graphite**, a near-black look with outlined controls. The choice applies to every instance.
 
 The plugin shows its interface in your macOS system language: English, German, Spanish or French. Other languages fall back to English.
 
 The MIDI files carry the detected tempo and meter, so they land on the grid. To put the first downbeat on a bar line, the engine starts the MIDI later than the audio, usually by less than a bar. The plugin's preview compensates for that, so it plays in time with the audio. The result is saved with your project and comes back when you reopen it.
+
+## Velocity estimates
+
+MuScriptor transcribes which notes play and when, not how hard: its MIDI gives every note velocity 100. After a transcription the plugin estimates velocities itself, on your computer, from the audio you transcribed. It runs on the transcription's background thread, never on the DAW's audio thread, and takes well under a second for a typical song.
+
+For each note it measures the level of the note's own partials (its fundamental and the first harmonics) in the first 30 to 150 ms after the onset, and checks that they at least doubled from just before, so that it is this note's attack. Within each instrument the typical note gets velocity 80, and the others are spaced by how many decibels louder or softer they started, on the curve General MIDI synths use. Turning the recording up or down changes nothing.
+
+It is an estimate of relative dynamics, not the velocity that was played:
+
+- Drums keep velocity 100.
+- A note gets its instrument's typical velocity (80) when it can't be measured on its own: its fundamental coincides with another note sounding at the same time (octaves, unisons across instruments), it is silent or far quieter than the rest of the mix, or another note of the same pitch on the same instrument starts less than about 60 ms before or 25 ms after it.
+- An instrument with fewer than four measurable notes keeps velocity 100.
+- A note whose pitch is still ringing from an earlier, similar or louder note gets the typical velocity too: the two can't be told apart. Fast repeated notes on sustaining instruments are often affected.
+- In dense mixes, broadband sounds (drums, distortion, noise) and other instruments' overtones add to a note's measurement.
+- Timing comes from the transcription, so notes whose detected onset is off by more than about 20 ms are measured at the wrong moment.
+- Results saved by versions without velocity estimates keep velocity 100; transcribe again to get estimates.
 
 ## Test
 
 ```bash
 ctest --test-dir build                                    # unit tests and translation table check
 build/Audio2MidiTests_artefacts/Release/Audio2MidiTests --e2e song.mp3 [--model small] [drums electric_bass]
+build/Audio2MidiTests_artefacts/Release/Audio2MidiTests --velocity-bench song.mp3   # times the velocity estimate on real audio
 pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Audio2MIDI.vst3
 packaging/macos/build-pkg.sh build/Audio2Midi_artefacts/Release 1.1.0 Audio2MIDI-macOS.pkg
 ```
 
-`--e2e` runs a real transcription through the same engine code the plugin uses. It starts and stops the engine when none is running.
+`--e2e` runs a real transcription through the same engine code the plugin uses. It starts and stops the engine when none is running, and checks that the raw and beat-aligned files carry the same estimated velocities. `--velocity-bench` times the estimate on a dense made-up part over the given audio; it says nothing about how right the velocities are.
 
 ## Limits
 

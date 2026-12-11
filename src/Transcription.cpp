@@ -299,6 +299,264 @@ double barOffset (const juce::MidiFile& file)
     return 0.0;
 }
 
+namespace
+{
+using Sequence = juce::MidiMessageSequence;
+using Message = juce::MidiMessage;
+using Block = juce::MemoryBlock;
+
+bool readScore (const Block& data, juce::MidiFile& file)
+{
+    juce::MemoryInputStream in (data, false);
+    return file.readFrom (in) && file.getNumTracks() >= 2 && file.getTimeFormat() > 0;
+}
+
+Block encode (const juce::MidiFile& file)
+{
+    juce::MemoryOutputStream out;
+    return file.writeTo (out, 1) ? out.getMemoryBlock() : Block();
+}
+
+Block manualMidi (const Block& data, Grid grid)
+{
+    juce::MidiFile source, output;
+    if (! readScore (data, source))
+        return {};
+
+    int meter = 4;
+    for (auto* e : *source.getTrack (0))
+        if (e->message.isTimeSignatureMetaEvent())
+        {
+            int denominator;
+            e->message.getTimeSignatureInfo (meter, denominator);
+            if (denominator != 4 || meter < 1 || meter > 32)
+                return {};
+        }
+
+    source.convertTimestampTicksToSeconds();
+    const auto oldOffset = barOffset (source);
+    const auto tempo = juce::roundToInt (60000000.0 / grid.bpm);
+    const auto beat = tempo / 1000000.0;
+    const auto bar = beat * meter;
+    // Keep pickups, including any negative preview time from the engine's onset correction.
+    double earliest = 0;
+    for (int i = 1; i < source.getNumTracks(); ++i)
+        for (auto* e : *source.getTrack (i))
+            if (e->message.isNoteOn())
+            {
+                earliest = std::min (earliest, e->message.getTimeStamp() - oldOffset);
+                break;
+            }
+    const auto offset = std::ceil ((grid.downbeat - earliest) / bar) * bar - grid.downbeat;
+    if (! std::isfinite (offset) || offset > 86400)
+        return {};
+    const auto snap = [=] (double time)
+    {
+        return std::round ((time - oldOffset + offset) * 4 / beat) * 120;
+    };
+
+    output.setTicksPerQuarterNote (480);
+    Sequence conductor;
+    conductor.addEvent (Message::timeSignatureMetaEvent (meter, 4));
+    conductor.addEvent (Message::tempoMetaEvent (tempo));
+    conductor.addEvent (Message::textMetaEvent (6, "muscriptor:bar_offset=" + juce::String (offset, 9)));
+    output.addTrack (conductor);
+
+    for (int i = 1; i < source.getNumTracks(); ++i)
+    {
+        Sequence track;
+        track.addEvent (Message::tempoMetaEvent (tempo));
+        // Last strike wins at coincident onsets. End a ringing note before its next strike.
+        std::map<int, std::map<double, std::pair<double, Message>>> strikes;
+        for (auto* e : *source.getTrack (i))
+        {
+            const auto& m = e->message;
+            if (m.isTrackNameEvent() || m.isProgramChange())
+                track.addEvent (m.withTimeStamp (0));
+            if (! m.isNoteOn())
+                continue;
+            if (e->noteOffObject == nullptr)
+                return {};
+            const auto start = snap (m.getTimeStamp());
+            const auto end = m.getChannel() == 10 ? start + 15 : std::max (start + 120, snap (e->noteOffObject->message.getTimeStamp()));
+            strikes[m.getNoteNumber()][start] = { end, m };
+        }
+        for (const auto& group : strikes)
+            for (auto it = group.second.begin(); it != group.second.end(); ++it)
+            {
+                const auto& [end, note] = it->second;
+                const auto next = std::next (it);
+                track.addEvent (note.withTimeStamp (it->first));
+                track.addEvent (Message::noteOff (note.getChannel(), note.getNoteNumber()),
+                                next == group.second.end() ? end : std::min (end, next->first));
+            }
+        output.addTrack (track);
+    }
+    return encode (output);
+}
+
+Block replaceTrack (const Block& original, const Block& incoming, const juce::String& name)
+{
+    juce::MidiFile base, part, output;
+    if (! readScore (original, base) || ! readScore (incoming, part) || part.getNumTracks() != 2
+        || countNotes (*part.getTrack (1)) == 0 || trackName (*part.getTrack (1), 1).toLowerCase().replaceCharacter (' ', '_') != name
+        || base.getTimeFormat() != part.getTimeFormat())
+        return {};
+
+    int index = -1, channel = 0;
+    std::set<int> used;
+    for (int i = 1; i < base.getNumTracks(); ++i)
+    {
+        const auto& track = *base.getTrack (i);
+        if (trackName (track, i).toLowerCase().replaceCharacter (' ', '_') == name)
+        {
+            if (index >= 0)
+                return {};
+            index = i;
+        }
+        for (auto* e : track)
+            if (e->message.isNoteOn())
+            {
+                used.insert (e->message.getChannel());
+                if (index == i)
+                    channel = e->message.getChannel();
+            }
+    }
+    if (channel == 0)
+    {
+        for (int ch = 1; ch <= 16; ++ch)
+            if ((ch == 10) == (name == "drums") && ! used.contains (ch))
+            {
+                channel = ch;
+                break;
+            }
+        if (channel == 0)
+            return {};
+    }
+
+    // The SSE beat array is rounded to milliseconds. Project through seconds
+    // even when a re-export differs by just one tempo event or a whole pickup bar.
+    const auto delta = barOffset (base) - barOffset (part);
+    part.convertTimestampTicksToSeconds();
+    Sequence replacement;
+    double seconds = 0, tick = 0, rate = base.getTimeFormat() * 2.0;
+    auto* conductor = base.getTrack (0);
+    int cursor = 0;
+    for (auto* e : *conductor)
+        if (e->message.isTempoMetaEvent())
+            replacement.addEvent (e->message);
+
+    for (auto* e : *part.getTrack (1))
+    {
+        auto m = e->message;
+        if (m.isTempoMetaEvent() || m.isEndOfTrackMetaEvent())
+            continue;
+        if (m.isNoteOn() && e->noteOffObject == nullptr)
+            return {};
+        if (m.getChannel() != 0)
+            m.setChannel (channel);
+        const auto time = m.isNoteOnOrOff() ? m.getTimeStamp() + delta : 0.0;
+        while (cursor < conductor->getNumEvents())
+        {
+            const auto& event = conductor->getEventPointer (cursor)->message;
+            const auto at = seconds + (event.getTimeStamp() - tick) / rate;
+            if (at > time)
+                break;
+            ++cursor;
+            if (event.isTempoMetaEvent())
+            {
+                seconds = at;
+                tick = event.getTimeStamp();
+                rate = base.getTimeFormat() / event.getTempoSecondsPerQuarterNote();
+            }
+        }
+        const auto position = std::round (tick + (time - seconds) * rate);
+        if (! std::isfinite (position) || position < 0)
+            return {};
+        replacement.addEvent (m.withTimeStamp (position));
+    }
+
+    output.setTicksPerQuarterNote (base.getTimeFormat());
+    for (int i = 0; i < base.getNumTracks(); ++i)
+        output.addTrack (i == index ? replacement : *base.getTrack (i));
+    if (index < 0)
+        output.addTrack (replacement);
+    return encode (output);
+}
+} // namespace
+
+bool setGrid (Status& result, std::optional<Grid> grid)
+{
+    if (! grid)
+    {
+        if (result.manual)
+        {
+            result.alignedMidi = std::move (result.detectedMidi);
+            result.estimatedAlignedMidi = std::move (result.detectedEstimate);
+            result.manual.reset();
+        }
+        return true;
+    }
+    if (! grid->valid())
+        return false;
+    auto aligned = manualMidi (result.midi, *grid);
+    auto estimate = result.estimatedMidi.isEmpty() ? Block() : manualMidi (result.estimatedMidi, *grid);
+    if (aligned.isEmpty() || (! result.estimatedMidi.isEmpty() && estimate.isEmpty()))
+        return false;
+    if (! result.manual)
+    {
+        result.detectedMidi = std::move (result.alignedMidi);
+        result.detectedEstimate = std::move (result.estimatedAlignedMidi);
+    }
+    result.manual = grid;
+    result.alignedMidi = std::move (aligned);
+    result.estimatedAlignedMidi = std::move (estimate);
+    return true;
+}
+
+bool mergeInstrument (Status& result, const Status& retry, const juce::String& instrument)
+{
+    if (retry.stage != Status::Stage::done || ! instrumentNames().contains (instrument))
+        return false;
+    auto candidate = result;
+    setGrid (candidate, {});
+    const auto merge = [&] (Block& fixed, Block& estimated, const Block& next, const Block& nextEstimate)
+    {
+        if (! estimated.isEmpty() || ! nextEstimate.isEmpty())
+        {
+            estimated = replaceTrack (estimated.isEmpty() ? fixed : estimated, nextEstimate.isEmpty() ? next : nextEstimate, instrument);
+            if (estimated.isEmpty())
+                return false;
+        }
+        fixed = replaceTrack (fixed, next, instrument);
+        return ! fixed.isEmpty();
+    };
+    if (! merge (candidate.midi, candidate.estimatedMidi, retry.midi, retry.estimatedMidi)
+        || (! candidate.alignedMidi.isEmpty() && ! merge (candidate.alignedMidi, candidate.estimatedAlignedMidi,
+                                                          retry.alignedMidi, retry.estimatedAlignedMidi))
+        || ! setGrid (candidate, result.manual))
+        return false;
+    result = std::move (candidate);
+    return true;
+}
+
+bool completeResult (const Status& result)
+{
+    const auto complete = [&] (const Block& data, const std::vector<Part>& parts)
+    {
+        if (data.isEmpty())
+            return true;
+        if (parts.size() != result.parts.size())
+            return false;
+        // Quantization can change which instrument sounds first.
+        return std::is_permutation (parts.begin(), parts.end(), result.parts.begin(),
+                                    [] (const Part& a, const Part& b) { return a.name == b.name; });
+    };
+    return result.stage == Status::Stage::done && ! result.parts.empty()
+        && complete (result.estimatedMidi, result.estimatedParts) && complete (result.alignedMidi, result.alignedParts)
+        && complete (result.estimatedAlignedMidi, result.estimatedAlignedParts);
+}
+
 juce::Result writeParts (const juce::MemoryBlock& midi, const juce::File& dir, const juce::String& baseName, std::vector<Part>& parts)
 {
     if (! dir.createDirectory())
@@ -321,8 +579,21 @@ juce::Result writeParts (const juce::MemoryBlock& midi, const juce::File& dir, c
     return juce::Result::ok();
 }
 
+juce::String resultSummary (const std::vector<Part>& parts)
+{
+    if (parts.empty())
+        return TRANS ("No notes found.");
+    return (parts.size() == 2 ? TRANS ("%notes% notes in 1 part") : TRANS ("%notes% notes in %parts% parts"))
+        .replace ("%notes%", juce::String (parts.front().notes))
+        .replace ("%parts%", juce::String (parts.size() - 1));
+}
+
 Status finishedStatus (Status done, const juce::File& dir, const juce::String& baseName)
 {
+    done.parts.clear();
+    done.estimatedParts.clear();
+    done.alignedParts.clear();
+    done.estimatedAlignedParts.clear();
     done.stage = Status::Stage::done;
     done.progress = 1.0;
 
@@ -341,9 +612,7 @@ Status finishedStatus (Status done, const juce::File& dir, const juce::String& b
     }
 
     done.notes = done.parts.front().notes;
-    done.message = (done.parts.size() == 2 ? TRANS ("%notes% notes in 1 part") : TRANS ("%notes% notes in %parts% parts"))
-                       .replace ("%notes%", juce::String (done.notes))
-                       .replace ("%parts%", juce::String (done.parts.size() - 1));
+    done.message = resultSummary (done.parts);
 
     if (! done.alignedMidi.isEmpty())
         if (const auto written = writeParts (done.alignedMidi, dir.getChildFile ("Aligned"), baseName, done.alignedParts); written.failed())
@@ -613,7 +882,7 @@ juce::MemoryBlock withVelocities (const juce::MemoryBlock& midi, const std::vect
     return set ? result : juce::MemoryBlock();
 }
 
-juce::String alignRequest (const std::vector<Note>& notes, const juce::var& beatGrid)
+juce::String alignRequest (const std::vector<Note>& notes, const juce::var& beatGrid, bool quantize)
 {
     juce::Array<juce::var> list;
 
@@ -631,7 +900,7 @@ juce::String alignRequest (const std::vector<Note>& notes, const juce::var& beat
     }
 
     auto* options = new juce::DynamicObject();
-    options->setProperty ("quantize", true);
+    options->setProperty ("quantize", quantize);
 
     auto* request = new juce::DynamicObject();
     request->setProperty ("notes", list);
@@ -944,6 +1213,16 @@ void TranscriptionJob::run()
 
     Status result;
     result.midi = *state.midi;
+    // Conditioning changes onset-delay and subdivision detection. Re-export both
+    // versions against the first pass, without changing its conductor track.
+    if (retryGrid.isObject())
+    {
+        state.beatGrid = retryGrid;
+        result.midi.reset();
+        if (const auto raw = align (state, result.midi, false); raw.failed())
+            return publish (Status::Stage::failed, raw.getErrorMessage(), 0.0);
+    }
+    result.detectedGrid = state.beatGrid;
 
     if (! state.beatGrid.isObject())
         result.alignError = TRANS ("No beat was found in this audio.");
@@ -1037,9 +1316,9 @@ juce::Result TranscriptionJob::transcribe (StreamState& state)
     return juce::Result::ok();
 }
 
-juce::Result TranscriptionJob::align (const StreamState& state, juce::MemoryBlock& aligned)
+juce::Result TranscriptionJob::align (const StreamState& state, juce::MemoryBlock& aligned, bool quantize)
 {
-    juce::WebInputStream stream (Engine::url ("/export").withPOSTData (alignRequest (state.notes, state.beatGrid)), true);
+    juce::WebInputStream stream (Engine::url ("/export").withPOSTData (alignRequest (state.notes, state.beatGrid, quantize)), true);
     stream.withConnectionTimeout (60 * 1000).withExtraHeaders ("Content-Type: application/json");
 
     // Cancellable like the transcription: a job the destructor gives up on never releases the engine.

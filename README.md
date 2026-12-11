@@ -87,6 +87,16 @@ The plugin shows its interface in your macOS system language: English, German, S
 
 The MIDI files carry the detected tempo and meter, so they land on the grid. To put the first downbeat on a bar line, the engine starts the MIDI later than the audio, usually by less than a bar. The plugin's preview compensates for that, so it plays in time with the audio. The result is saved with your project and comes back when you reopen it.
 
+### Correcting a result
+
+Select **Electric bass** and click **Retry selected** to run MuScriptor on the same full recording with only that instrument allowed. From **All parts**, **Retry part...** lists replacements and **Add instrument** lists missing groups. Acoustic and electric bass are independent choices. Conditioning can assign other sounds to the requested instrument. It does not isolate a stem. A missing source, ambiguous duplicate track or unsupported group prevents a direct retry. Cancel, an empty response or an incompatible result leaves the previous files selected. The main **Transcribe** button still starts a fresh full pass.
+
+Below the playback controls, enter **BPM** (20–400) and **Downbeat (s)** (seconds from audio sample zero, including any leading silence). For example, enter 128 and 0.36 if the first bar starts 360 ms into the recording. **Apply** enables alignment and builds a constant grid locally from the saved performance MIDI. You can use a decimal point or comma. Invalid entries, times beyond the available recording or 24 hours, and unsupported meters leave the result unchanged.
+
+- The time reference is the performance preview, including MuScriptor’s original onset correction. The plugin converts the original tempo map to seconds and removes the MIDI bar offset before snapping attacks and releases to sixteenths. Short notes get at least one step, repeated pitches stop at the next strike, and the last strike on a shared step wins. Drum hits last 1/32 of a beat.
+- The grid extends backwards for pickups. MIDI adds enough leading time to put the downbeat on a bar line without negative ticks. The preview subtracts the new `muscriptor:bar_offset`. Quarter-note meters such as 3/4 and 5/4 keep their numerator (1–32). Missing meter defaults to 4/4. The manual grid is for a single meter.
+- Switch **Align to beats** off for the untouched performance. **Detected** restores the original alignment for the current parts, or turns alignment off if none was available. Both velocity settings follow the same grid. Project state stores the manual values and the detected files. Older results can use the manual grid without audio or a new transcription. On retry, projects without saved beat metadata use the new pass mapped onto their existing MIDI conductor.
+
 ## Velocity estimates
 
 MuScriptor transcribes which notes play and when, not how hard: its MIDI gives every note velocity 100. After a transcription the plugin estimates velocities itself, on your computer, from the audio you transcribed. It runs on the transcription's background thread, never on the DAW's audio thread, and takes well under a second for a typical song.
@@ -114,6 +124,22 @@ packaging/macos/build-pkg.sh build/Audio2Midi_artefacts/Release 1.2.0 Audio2MIDI
 ```
 
 `--e2e` runs a real transcription through the same engine code the plugin uses. It starts and stops the engine when none is running, and estimates the velocities again from the streamed notes: it prints per instrument how many notes were measured, capped under a ringing note, fell back to 80 or kept 100, and checks that the raw file carries exactly those velocities and the beat-aligned file the raw one's, with groups the engine dropped notes from counted separately. `--velocity-bench` times the estimate on a dense made-up part over the given audio; it says nothing about how right the velocities are.
+
+### Reproducing result checks
+
+CTest includes a processor test using generated MIDI and a legacy project without a source file. To also run the real local engine with the two synthetic mixes, use macOS with NumPy, Swift and cached Medium weights. Run these commands from the repository root after building.
+
+```bash
+mkdir -p build/fixtures
+(cd build/fixtures && python3 ../../tests/fixtures/edm.py)
+python3 tests/fixtures/flute.py build/fixtures
+swift tests/fixtures/render.swift build/fixtures/4-flute-over-pad.events.json build/fixtures/4-flute-over-pad.wav
+export UV_OFFLINE=1 HF_HUB_OFFLINE=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1
+build/ResultTests build/fixtures/edm-reference.wav electric_bass
+build/ResultTests build/fixtures/4-flute-over-pad.wav flutes
+```
+
+These runs check cancellation, part replacement, grid reset, project restore and preview/export agreement. The generated truth JSON describes the input composition. The tests do not score model accuracy. The separate `--e2e` check can fail on the flute mix even on v1.2.0 when the detected alignment leaves notes off the tested subdivisions.
 
 ## Limits
 

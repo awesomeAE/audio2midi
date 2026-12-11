@@ -66,3 +66,10 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME translations COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_translations.py)
 endif()
+
+# Exercise the same state, preview and jobs as Standalone, without opening a device.
+add_executable(ResultTests tests/ResultTests.cpp)
+target_include_directories(ResultTests PRIVATE src ${JUCE_MODULES_DIR})
+target_compile_definitions(ResultTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JucePlugin_Name="Audio2MIDI")
+target_link_libraries(ResultTests PRIVATE Audio2Midi)
+add_test(NAME results COMMAND ResultTests)

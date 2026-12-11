@@ -211,10 +211,17 @@ void Audio2MidiProcessor::getStateInformation (juce::MemoryBlock& destData)
         {
             state.setAttribute ("name", resultName);
             state.setAttribute ("midi", status.midi.toBase64Encoding());
-            state.setAttribute ("alignedMidi", status.alignedMidi.toBase64Encoding());
+            if (status.detectedGrid.isObject())
+                state.setAttribute ("detectedGrid", juce::JSON::toString (status.detectedGrid, true));
+            if (status.manual)
+            {
+                state.setAttribute ("manualBpm", status.manual->bpm);
+                state.setAttribute ("manualDownbeat", status.manual->downbeat);
+            }
+            state.setAttribute ("alignedMidi", (status.manual ? status.detectedMidi : status.alignedMidi).toBase64Encoding());
             state.setAttribute ("alignError", status.alignError);
             state.setAttribute ("estimatedMidi", status.estimatedMidi.toBase64Encoding());
-            state.setAttribute ("estimatedAlignedMidi", status.estimatedAlignedMidi.toBase64Encoding());
+            state.setAttribute ("estimatedAlignedMidi", (status.manual ? status.detectedEstimate : status.estimatedAlignedMidi).toBase64Encoding());
         }
     }
 
@@ -303,6 +310,9 @@ void Audio2MidiProcessor::applyState (const juce::MemoryBlock& data)
         if (! block->fromBase64Encoding (state->getStringAttribute (key)))
             block->reset();
 
+    saved.detectedGrid = juce::JSON::parse (state->getStringAttribute ("detectedGrid"));
+    if (state->hasAttribute ("manualBpm"))
+        a2m::setGrid (saved, a2m::Grid { state->getDoubleAttribute ("manualBpm"), state->getDoubleAttribute ("manualDownbeat", -1) });
     saved.alignError = state->getStringAttribute ("alignError");
     const auto name = state->getStringAttribute ("name", "Audio2MIDI");
     auto result = a2m::finishedStatus (std::move (saved), workDir.getChildFile (juce::Uuid().toString()), name);
@@ -319,6 +329,7 @@ void Audio2MidiProcessor::setSource (const juce::File& file)
 
     {
         const juce::ScopedLock sl (statusLock);
+        status = {};
         source = file;
     }
 
@@ -346,9 +357,18 @@ void Audio2MidiProcessor::setSource (const juce::File& file)
 
 void Audio2MidiProcessor::cancelTranscription()
 {
+    {
+        const juce::ScopedLock sl (statusLock);
+        if (status.retrying)
+        {
+            status.retrying = false; // invalidate before joining, even during final file writes
+            status.message = TRANS ("Cancelled.");
+        }
+    }
     job.reset();
     const juce::ScopedLock sl (statusLock);
-    status = {};
+    if (status.stage != a2m::Status::Stage::done)
+        status = {};
 }
 
 bool Audio2MidiProcessor::startRecording()
@@ -441,6 +461,7 @@ void Audio2MidiProcessor::transcribe()
 
     {
         const juce::ScopedLock sl (statusLock);
+        status = {};
         resultName = source.getFileNameWithoutExtension();
     }
 
@@ -452,6 +473,77 @@ void Audio2MidiProcessor::transcribe()
                                                        status = update;
                                                    });
     job->startThread();
+}
+
+void Audio2MidiProcessor::applyGrid (std::optional<a2m::Grid> grid, const juce::File& expectedResult)
+{
+    a2m::Status candidate;
+    {
+        const juce::ScopedLock sl (statusLock);
+        if (status.retrying || status.parts.empty() || getStatus().parts.front().file != expectedResult || isRecording())
+            return;
+        candidate = status;
+    }
+    if ((! grid || sourceSeconds <= 0 || grid->downbeat <= sourceSeconds) && a2m::setGrid (candidate, grid))
+    {
+        candidate = a2m::finishedStatus (std::move (candidate), workDir.getChildFile (juce::Uuid().toString()), resultName);
+        if (a2m::completeResult (candidate))
+        {
+            const juce::ScopedLock sl (statusLock);
+            status = std::move (candidate);
+            alignToBeats = ! status.alignedParts.empty();
+            return;
+        }
+    }
+    const juce::ScopedLock sl (statusLock);
+    status.message = TRANS ("Cannot apply this grid. Check the values and meter.");
+}
+
+void Audio2MidiProcessor::retryInstrument (const juce::String& name, const juce::File& expectedResult)
+{
+    if (! source.existsAsFile() || ! a2m::instrumentNames().contains (name) || isRecording())
+        return;
+
+    a2m::Status original;
+    {
+        const juce::ScopedLock sl (statusLock);
+        if (status.retrying || status.parts.empty() || getStatus().parts.front().file != expectedResult)
+            return;
+        original = status;
+        status.retrying = true;
+        status.progress = -1;
+        status.message = TRANS ("Transcribing");
+    }
+
+    const auto dir = workDir.getChildFile (juce::Uuid().toString());
+    job = std::make_unique<a2m::TranscriptionJob> (*engine, source, juce::StringArray { name }, a2m::modelNames()[model],
+        clientId, dir.getChildFile ("Pass"), [this, original, name, dir, baseName = resultName] (const a2m::Status& update) mutable
+        {
+            const auto done = update.stage == a2m::Status::Stage::done;
+            const auto failed = update.stage == a2m::Status::Stage::failed;
+            const auto merged = done && a2m::mergeInstrument (original, update, name);
+            if (merged)
+                original = a2m::finishedStatus (std::move (original), dir, baseName);
+
+            const juce::ScopedLock sl (statusLock);
+            if (! status.retrying || ! pendingState.isEmpty())
+                return;
+            if (merged && a2m::completeResult (original))
+            {
+                status = std::move (original);
+                return;
+            }
+            status.progress = update.progress;
+            status.retrying = ! done && ! failed;
+            status.message = done ? TRANS ("No usable part returned. Previous result kept.") : update.message;
+        });
+    job->retryGrid = original.detectedGrid;
+    if (! job->startThread())
+    {
+        const juce::ScopedLock sl (statusLock);
+        status.retrying = false;
+        status.message = TRANS ("Transcription failed");
+    }
 }
 
 juce::StringArray Audio2MidiProcessor::getInstruments() const
@@ -477,6 +569,12 @@ a2m::Status Audio2MidiProcessor::getStatus() const
     else if (aligned)
         copy.parts = copy.alignedParts;
 
+    if (! copy.parts.empty() && copy.parts.front().notes != copy.notes)
+    {
+        copy.notes = copy.parts.front().notes;
+        if (! copy.retrying && copy.message == a2m::resultSummary (status.parts))
+            copy.message = a2m::resultSummary (copy.parts);
+    }
     return copy;
 }
 

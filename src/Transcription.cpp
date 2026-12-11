@@ -3,6 +3,7 @@
 #include <complex>
 #include <map>
 #include <numeric>
+#include <set>
 
 namespace a2m
 {
@@ -364,7 +365,7 @@ Status finishedStatus (Status done, const juce::File& dir, const juce::String& b
     return done;
 }
 
-bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& notes)
+bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& notes, std::vector<VelocitySource>* sources)
 {
     const auto sampleRate = audio.sampleRate;
     const auto channels = (int) audio.numChannels;
@@ -487,6 +488,7 @@ bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& note
     }
 
     std::map<juce::String, std::vector<double>> decibels;
+    std::set<juce::String> estimated;
 
     for (size_t i = 0; i < notes.size(); ++i)
         if (levels[i] > 0.0 && ! capped[i])
@@ -497,6 +499,8 @@ bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& note
         // Too few notes to tell what loud is for this instrument.
         if (values.size() < 4)
             continue;
+
+        estimated.insert (instrument);
 
         std::nth_element (values.begin(), values.begin() + (std::ptrdiff_t) (values.size() / 2), values.end());
         const auto median = values[values.size() / 2];
@@ -509,15 +513,27 @@ bool estimateVelocities (juce::AudioFormatReader& audio, std::vector<Note>& note
                                                     : 80;
     }
 
+    if (sources != nullptr)
+    {
+        sources->clear();
+
+        for (size_t i = 0; i < notes.size(); ++i)
+            sources->push_back (levels[i] < 0.0                            ? VelocitySource::none
+                                : estimated.count (notes[i].instrument) == 0 ? VelocitySource::sparse
+                                : levels[i] == 0.0                         ? VelocitySource::fallback
+                                : capped[i]                                ? VelocitySource::capped
+                                                                           : VelocitySource::measured);
+    }
+
     return true;
 }
 
-bool estimateVelocities (const juce::File& audio, std::vector<Note>& notes)
+bool estimateVelocities (const juce::File& audio, std::vector<Note>& notes, std::vector<VelocitySource>* sources)
 {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     const std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (audio));
-    return reader != nullptr && estimateVelocities (*reader, notes);
+    return reader != nullptr && estimateVelocities (*reader, notes, sources);
 }
 
 juce::MemoryBlock withVelocities (const juce::MemoryBlock& midi, const std::vector<Note>& notes, double onsetDelay)

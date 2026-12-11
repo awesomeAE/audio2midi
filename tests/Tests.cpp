@@ -3,6 +3,7 @@
 // Velocity timing:     Audio2MidiTests --velocity-bench <audio file>
 #include "Transcription.h"
 
+#include <array>
 #include <iostream>
 #include <map>
 
@@ -233,6 +234,13 @@ std::vector<int> estimate (const juce::AudioBuffer<float>& audio, std::vector<a2
     return reader != nullptr && a2m::estimateVelocities (*reader, notes) ? velocities (notes) : std::vector<int>();
 }
 
+std::vector<a2m::VelocitySource> sourcesOf (const juce::AudioBuffer<float>& audio, std::vector<a2m::Note> notes)
+{
+    const auto reader = wavReader (audio);
+    std::vector<a2m::VelocitySource> sources;
+    return reader != nullptr && a2m::estimateVelocities (*reader, notes, &sources) ? sources : std::vector<a2m::VelocitySource>();
+}
+
 struct VelocityEstimateTest final : juce::UnitTest
 {
     VelocityEstimateTest() : juce::UnitTest ("estimateVelocities", "Audio2MIDI") {}
@@ -256,6 +264,9 @@ struct VelocityEstimateTest final : juce::UnitTest
         // The median note gets 80; 6 dB is a factor 10^(6/40) in velocity.
         for (int i = 0; i < 6; ++i)
             expectWithinAbsoluteError (measured[(size_t) i], std::vector<int> { 57, 80, 113, 57, 80, 113 }[(size_t) i], 2);
+
+        // The median notes come out 80 like a fallback, but were measured.
+        expect (sourcesOf (audio, notes) == std::vector<a2m::VelocitySource> (6, a2m::VelocitySource::measured));
 
         beginTest ("the recording's gain doesn't change the estimate");
         auto quieter = audio;
@@ -301,6 +312,12 @@ struct VelocityEstimateTest final : juce::UnitTest
             else // 18 dB under the median would be 28; the ringing note adds to it, but never past the median
                 expect (alternating[i] >= 25 && alternating[i] < 80, juce::String (alternating[i]));
         }
+
+        const auto ringing = sourcesOf (repeated, repeats);
+        expectEquals ((int) ringing.size(), 16);
+
+        for (size_t i = 0; i < ringing.size(); ++i)
+            expect (ringing[i] == (i % 2 == 1 ? a2m::VelocitySource::capped : a2m::VelocitySource::measured));
 
         beginTest ("a note under a louder one of its pitch still ringing isn't pushed past the median by it");
         juce::AudioBuffer<float> pushed (1, (int) (10 * testRate));
@@ -382,17 +399,23 @@ struct VelocityEstimateTest final : juce::UnitTest
         addTone (octave, 60, 2.5, 0.6, 0.02f);
         chord.push_back ({ "acoustic_piano", 60, 2.5, 3.1, 1 });
         expectEquals (estimate (octave, chord).back(), 80);
+        auto expected = std::vector<a2m::VelocitySource> (6, a2m::VelocitySource::measured);
+        expected.push_back (a2m::VelocitySource::fallback);
+        expect (sourcesOf (octave, chord) == expected);
 
         beginTest ("silence, drums, open notes and tiny tracks keep the engine's velocity");
         juce::AudioBuffer<float> silence (1, (int) (8 * testRate));
         silence.clear();
         auto quiet = notes;
         expect (estimate (silence, quiet) == std::vector<int> (6, 0));
+        expect (sourcesOf (silence, notes) == std::vector<a2m::VelocitySource> (6, a2m::VelocitySource::sparse));
         expect (a2m::withVelocities (engineStyleMidi(), quiet, 0.0).isEmpty());
 
         std::vector<a2m::Note> sparse { { "violin", 69, 0.5, 1.1, 1 }, { "violin", 69, 2.5, 3.1, 1 },
                                         { "drums", 36, 1.5, 1.51, 10 }, { "acoustic_piano", 69, 4.5, -1.0, 1 } };
         expect (estimate (audio, sparse) == std::vector<int> (4, 0));
+        expect (sourcesOf (audio, sparse) == std::vector<a2m::VelocitySource> { a2m::VelocitySource::sparse, a2m::VelocitySource::sparse,
+                                                                                a2m::VelocitySource::none, a2m::VelocitySource::none });
 
         beginTest ("audio that can't be read gives no estimate");
         const auto junk = juce::File::createTempFile (".wav");
@@ -675,43 +698,148 @@ int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, 
         std::cout << "  aligned " << part.name << ": " << onGrid << "/" << onsets << " onsets on the grid" << std::endl;
     }
 
-    // Estimated velocities: one value per note, the same raw and aligned.
+    // Estimated velocities. The last live snapshot is sent after the stream closed, so it holds the notes the
+    // job estimated: estimating them again tells each note's class before rounding (a measured note can come
+    // out 80 like a fallback) and what every file must carry.
     if (last.estimatedMidi.isEmpty())
         std::cout << "  velocity: no estimate" << std::endl;
     else
     {
-        const auto notesOf = [] (const juce::MemoryBlock& midi)
+        auto expected = streamed;
+        std::vector<a2m::VelocitySource> sources;
+        // Called before `ok &&`, which would skip it once another check has failed.
+        const auto reran = a2m::estimateVelocities (audio, expected, &sources);
+        ok = ok && reran;
+
+        if (! reran)
+            std::cout << "  velocity: estimating again failed" << std::endl;
+        std::map<juce::String, std::array<int, 5>> classes; // per instrument, indexed by VelocitySource
+
+        for (size_t i = 0; i < sources.size(); ++i)
+            if (sources[i] != a2m::VelocitySource::none)
+                ++classes[expected[i].instrument][(size_t) sources[i]];
+
+        std::array<int, 5> total {};
+
+        for (const auto& [instrument, counts] : classes)
+            for (size_t c = 0; c < counts.size(); ++c)
+                total[c] += counts[c];
+
+        using Source = a2m::VelocitySource;
+        const auto count = [] (const std::array<int, 5>& counts, Source source) { return counts[(size_t) source]; };
+        std::cout << "  velocity: " << count (total, Source::measured) + count (total, Source::capped) + count (total, Source::fallback) + count (total, Source::sparse)
+                  << " pitched notes, " << count (total, Source::measured) << " measured, " << count (total, Source::capped) << " capped under a ringing note, "
+                  << count (total, Source::fallback) << " fallback 80, " << count (total, Source::sparse) << " in instruments with too few measured notes (kept 100)" << std::endl;
+
+        for (const auto& [instrument, counts] : classes)
         {
-            std::map<std::pair<juce::String, int>, std::vector<int>> velocities;
+            const auto notes = count (counts, Source::measured) + count (counts, Source::capped) + count (counts, Source::fallback) + count (counts, Source::sparse);
+            std::cout << "    " << instrument << ": " << notes << " notes, ";
 
-            for (const auto& note : [&] { auto file = readMidi (midi); file.convertTimestampTicksToSeconds(); return a2m::midiNotes (file); }())
-                velocities[{ note.instrument, note.pitch }].push_back (note.velocity);
+            if (count (counts, Source::sparse) > 0)
+                std::cout << "not estimated (fewer than 4 measured notes)" << std::endl;
+            else
+                std::cout << count (counts, Source::measured) << " measured, " << count (counts, Source::capped) << " capped, " << count (counts, Source::fallback) << " fallback"
+                          << ((count (counts, Source::measured) + count (counts, Source::capped)) * 10 < notes ? "  (LOW COVERAGE)" : "") << std::endl;
+        }
 
-            return velocities;
+        // Per instrument and pitch, in onset order on the audio's clock: (onset, velocity).
+        using Groups = std::map<std::pair<juce::String, int>, std::vector<std::pair<double, int>>>;
+        const auto sortedByOnset = [] (Groups groups)
+        {
+            for (auto& [key, group] : groups)
+                std::stable_sort (group.begin(), group.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
+
+            return groups;
+        };
+        const auto groupsOf = [&] (const juce::MemoryBlock& midi)
+        {
+            Groups groups;
+            auto file = readMidi (midi);
+            const auto barOffset = a2m::barOffset (file);
+            file.convertTimestampTicksToSeconds();
+
+            for (const auto& note : a2m::midiNotes (file))
+                groups[{ note.instrument, note.pitch }].push_back ({ note.start - barOffset, note.velocity });
+
+            return sortedByOnset (groups);
         };
 
-        const auto raw = notesOf (last.estimatedMidi);
-        int pitched = 0, measured = 0, differ = 0;
-        juce::Array<int> spread;
+        Groups reference; // the engine writes closed notes only, and 100 where there is no estimate
 
-        for (const auto& [key, velocities] : raw)
-            if (key.first != "drums")
-                for (const auto velocity : velocities)
+        for (const auto& note : expected)
+            if (note.end >= note.start)
+                reference[{ note.instrument, note.pitch }].push_back ({ note.start, note.velocity > 0 ? note.velocity : 100 });
+
+        // A group the engine dropped notes from must keep the others' velocities in order, each within
+        // `tolerance` seconds of its own; any other group must match note for note.
+        const auto compare = [&] (const Groups& from, const Groups& file, const juce::String& name, double tolerance)
+        {
+            int complete = 0, wrong = 0, dropped = 0, droppedNotes = 0, unpaired = 0;
+            juce::String example;
+
+            for (const auto& [key, kept] : file)
+            {
+                const auto found = from.find (key);
+                const auto all = found != from.end() ? found->second : std::vector<std::pair<double, int>>();
+
+                if (kept.size() > all.size())
                 {
-                    ++pitched;
-                    measured += velocity != 80 && velocity != 100 ? 1 : 0; // neither fallback nor untouched
-                    spread.addIfNotAlreadyThere (velocity);
+                    ++unpaired;
+                    continue;
                 }
 
-        if (! last.estimatedAlignedMidi.isEmpty())
-            for (const auto& [key, velocities] : notesOf (last.estimatedAlignedMidi))
-                if (const auto found = raw.find (key); found != raw.end() && found->second.size() == velocities.size())
-                    differ += found->second != velocities ? 1 : 0;
+                auto inOrder = true;
 
-        ok = ok && differ == 0;
-        std::cout << "  velocity: " << pitched << " pitched notes, " << measured << " measured (not 80 or 100), " << spread.size()
-                  << " distinct velocities, " << differ << " pitches differing raw vs aligned"
-                  << (measured * 10 < pitched ? "  (MOSTLY DEFAULTS)" : "") << std::endl;
+                for (size_t k = 0, next = 0; k < kept.size() && inOrder; ++k)
+                {
+                    while (next < all.size() && (all[next].second != kept[k].second || std::abs (all[next].first - kept[k].first) > tolerance))
+                        ++next;
+
+                    inOrder = next++ < all.size();
+                }
+
+                if (kept.size() == all.size())
+                {
+                    const auto same = std::equal (kept.begin(), kept.end(), all.begin(), [] (const auto& a, const auto& b) { return a.second == b.second; });
+                    complete += same ? 1 : 0;
+                    wrong += same ? 0 : 1;
+                    continue;
+                }
+
+                ++dropped;
+                droppedNotes += (int) (all.size() - kept.size());
+                wrong += inOrder ? 0 : 1;
+
+                if (example.isEmpty())
+                {
+                    const auto list = [] (const std::vector<std::pair<double, int>>& notes)
+                    {
+                        juce::StringArray items;
+
+                        for (const auto& [onset, velocity] : notes)
+                            items.add (juce::String (onset, 3) + "s:" + juce::String (velocity));
+
+                        return items.joinIntoString (" ");
+                    };
+                    example = "    first group with dropped notes, " + key.first + " " + juce::String (key.second) + (inOrder ? "" : " (OUT OF ORDER)")
+                            + "\n      before: " + list (all) + "\n      file:   " + list (kept);
+                }
+            }
+
+            ok = ok && wrong == 0;
+            std::cout << "  velocity " << name << ": " << file.size() << " groups (instrument, pitch), " << complete << " complete and equal, " << dropped << " with "
+                      << droppedNotes << " notes dropped by the engine, " << wrong << " wrong, " << unpaired << " with more notes than before (left at 100)" << std::endl;
+
+            if (example.isNotEmpty())
+                std::cout << example << std::endl;
+        };
+
+        const auto raw = groupsOf (last.estimatedMidi);
+        compare (sortedByOnset (reference), raw, "raw vs stream", 0.1);
+
+        if (! last.estimatedAlignedMidi.isEmpty())
+            compare (raw, groupsOf (last.estimatedAlignedMidi), "aligned vs raw", 0.25);
     }
 
     if (! instruments.isEmpty())

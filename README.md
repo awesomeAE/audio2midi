@@ -110,7 +110,7 @@ ctest --test-dir build                                    # unit tests and trans
 build/Audio2MidiTests_artefacts/Release/Audio2MidiTests --e2e song.mp3 [--model small] [drums electric_bass]
 build/Audio2MidiTests_artefacts/Release/Audio2MidiTests --velocity-bench song.mp3   # times the velocity estimate on real audio
 pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Audio2MIDI.vst3
-packaging/macos/build-pkg.sh build/Audio2Midi_artefacts/Release 1.1.0 Audio2MIDI-macOS.pkg
+packaging/macos/build-pkg.sh build/Audio2Midi_artefacts/Release 1.2.0 Audio2MIDI-macOS.pkg
 ```
 
 `--e2e` runs a real transcription through the same engine code the plugin uses. It starts and stops the engine when none is running, and checks that the raw and beat-aligned files carry the same estimated velocities. `--velocity-bench` times the estimate on a dense made-up part over the given audio; it says nothing about how right the velocities are.

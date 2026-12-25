@@ -188,6 +188,7 @@ juce::AudioProcessorEditor* Audio2MidiProcessor::createEditor() { return new Aud
 void Audio2MidiProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement state ("Audio2MIDI");
+    state.setAttribute ("engine", useDettato ? "dettato" : "muscriptor");
     state.setAttribute ("model", a2m::modelNames()[model]);
     state.setAttribute ("align", alignToBeats.load());
     state.setAttribute ("estimatedVelocity", estimatedVelocity.load());
@@ -209,6 +210,7 @@ void Audio2MidiProcessor::getStateInformation (juce::MemoryBlock& destData)
 
         if (status.stage == a2m::Status::Stage::done && ! status.parts.empty())
         {
+            state.setAttribute ("fromDettato", status.fromDettato);
             state.setAttribute ("name", resultName);
             state.setAttribute ("midi", status.midi.toBase64Encoding());
             if (status.detectedGrid.isObject())
@@ -286,6 +288,7 @@ void Audio2MidiProcessor::applyState (const juce::MemoryBlock& data)
             restored.add (name);
 
     setInstruments (restored);
+    useDettato = state->getStringAttribute ("engine") == "dettato";
     const auto restoredModel = a2m::modelNames().indexOf (state->getStringAttribute ("model", a2m::defaultModel));
     model = restoredModel >= 0 ? restoredModel : a2m::modelNames().indexOf (a2m::defaultModel);
     alignToBeats = state->getBoolAttribute ("align");
@@ -310,6 +313,7 @@ void Audio2MidiProcessor::applyState (const juce::MemoryBlock& data)
         if (! block->fromBase64Encoding (state->getStringAttribute (key)))
             block->reset();
 
+    saved.fromDettato = state->getBoolAttribute ("fromDettato");
     saved.detectedGrid = juce::JSON::parse (state->getStringAttribute ("detectedGrid"));
     if (state->hasAttribute ("manualBpm"))
         a2m::setGrid (saved, a2m::Grid { state->getDoubleAttribute ("manualBpm"), state->getDoubleAttribute ("manualDownbeat", -1) });
@@ -472,6 +476,7 @@ void Audio2MidiProcessor::transcribe()
                                                        const juce::ScopedLock sl (statusLock);
                                                        status = update;
                                                    });
+    job->useDettato = useDettato.load();
     job->startThread();
 }
 
@@ -501,13 +506,13 @@ void Audio2MidiProcessor::applyGrid (std::optional<a2m::Grid> grid, const juce::
 
 void Audio2MidiProcessor::retryInstrument (const juce::String& name, const juce::File& expectedResult)
 {
-    if (! source.existsAsFile() || ! a2m::instrumentNames().contains (name) || isRecording())
+    if (useDettato || ! source.existsAsFile() || ! a2m::instrumentNames().contains (name) || isRecording())
         return;
 
     a2m::Status original;
     {
         const juce::ScopedLock sl (statusLock);
-        if (status.retrying || status.parts.empty() || getStatus().parts.front().file != expectedResult)
+        if (status.fromDettato || status.retrying || status.parts.empty() || getStatus().parts.front().file != expectedResult)
             return;
         original = status;
         status.retrying = true;

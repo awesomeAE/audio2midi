@@ -136,7 +136,10 @@ void invariants()
     MemoryBlock state;
     AudioProcessor::copyXmlToBinary (xml, state);
     Audio2MidiProcessor p;
+    p.useDettato = true;
     p.setStateInformation (state.getData(), (int) state.getSize());
+    check (! p.useDettato, "legacy engine");
+    p.useDettato = true;
     const auto before = p.getStatus().parts.at (0).file;
     p.applyGrid (a2m::Grid { 120, 0.5 }, before);
     check (p.getStatus().manual && p.getStatus().midi == old && p.getStatus().estimatedMidi.isEmpty(), "legacy manual grid");
@@ -145,7 +148,9 @@ void invariants()
     check (roundToInt (p.getStatus().manual->bpm) == 120, "stale edit");
     parity (p);
     p.getStateInformation (state);
+    p.useDettato = false;
     p.setStateInformation (state.getData(), (int) state.getSize());
+    check (p.useDettato && ! p.getStatus().fromDettato, "engine choice independent of saved result");
     check (p.getStatus().manual && p.getStatus().manual->downbeat == 0.5, "restore");
     p.applyGrid ({}, p.getStatus().parts.front().file);
     check (p.getStatus().alignedMidi.isEmpty() && p.getStatus().midi == old, "legacy reset");
@@ -154,6 +159,7 @@ void invariants()
 void smoke (const File& audio, const String& target)
 {
     Audio2MidiProcessor p;
+    p.useDettato = target == "dettato";
     p.setSource (audio);
     p.transcribe();
     const auto wait = [&]
@@ -175,6 +181,20 @@ void smoke (const File& audio, const String& target)
     p.applyGrid (a2m::Grid { 128, 0.36 }, initial.parts.front().file);
     const auto manual = p.getStatus();
     check (manual.manual && manual.midi == initial.midi, "manual grid");
+    if (initial.fromDettato)
+    {
+        check (! initial.estimatedMidi.isEmpty() && ! manual.estimatedAlignedMidi.isEmpty(), "Dettato estimates");
+        parity (p);
+        p.useDettato = false;
+        MemoryBlock session;
+        p.getStateInformation (session);
+        p.setStateInformation (session.getData(), (int) session.getSize());
+        check (! p.useDettato && p.getStatus().fromDettato && p.getStatus().midi == initial.midi, "Dettato restore");
+        p.retryInstrument ("flutes", p.getStatus().parts.front().file);
+        check (! p.getStatus().retrying, "mixed-engine retry");
+        parity (p);
+        return;
+    }
     p.retryInstrument (target, initial.parts.front().file);
     check (! p.getStatus().retrying, "stale retry");
     p.retryInstrument (target, manual.parts.front().file);

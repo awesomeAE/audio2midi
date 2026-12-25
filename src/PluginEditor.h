@@ -97,7 +97,8 @@ private:
     juce::TextButton chooseButton { TRANS ("Choose file") }, recordButton { TRANS ("Record") },
                      instrumentsButton, transcribeButton { TRANS ("Transcribe") }, revealButton { TRANS ("Show files") },
                      playButton { TRANS ("Play") };
-    juce::ComboBox modelBox, themeBox;
+    juce::ComboBox engineBox, modelBox, themeBox;
+    int shownEngine = 0;
     int shownModel = -1; // the processor's model as modelBox last showed it
     juce::StringArray shownInstruments; // the processor's instruments as instrumentsButton last showed them
     juce::ToggleButton alignButton { TRANS ("Align to beats") };

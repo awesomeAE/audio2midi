@@ -4,11 +4,11 @@
 
 Website: [awesomeae.com](https://awesomeae.com)
 
-**A free, local, open-source alternative to Mirelo Audio-to-MIDI.** No subscription, no transcription credits, your audio stays on your machine. A free Hugging Face account is required for the initial model download.
+**A free, local, open-source alternative to Mirelo Audio-to-MIDI.** No subscription, no transcription credits, your audio stays on your machine. Choose MuScriptor or Dettato in the plugin. Only MuScriptor requires a free Hugging Face account.
 
 Audio-to-MIDI plugin (VST3, AU, Standalone). Put it on an audio track, drop in a file or record the track, check the result in the piano roll and by ear, and drag the transcribed MIDI parts back into your DAW. Full mixes work: you get one MIDI file per instrument plus one with every part.
 
-Transcription runs locally with [MuScriptor](https://github.com/muscriptor/muscriptor) by Kyutai and Mirelo. This project is not affiliated with either.
+The default engine is [MuScriptor](https://github.com/muscriptor/muscriptor) by Kyutai and Mirelo. The second engine is [Dettato](https://github.com/kobimusic/dettato) by KobiMusic. This project is independent.
 
 <p align="center">
   <img src="assets/preview.png" alt="Audio2MIDI with the Default theme" width="400">
@@ -26,10 +26,10 @@ Transcription runs locally with [MuScriptor](https://github.com/muscriptor/muscr
 | Processing | **Local**, on your computer | Cloud, on Mirelo's servers |
 | Audio upload | **No audio sent to a cloud service** | Audio uploaded for transcription |
 | Internet | Initial dependency and model downloads; transcription runs locally afterward | Required for transcription |
-| Account | No Audio2MIDI account; free Hugging Face account for model access | Mirelo account required |
+| Account | No Audio2MIDI account; Hugging Face login for MuScriptor only | Mirelo account required |
 | Plugin source | **Open source**, AGPL-3.0 | Separate commercial product; Mirelo also co-released the open MuScriptor research model |
 | DAW workflow | File drop or recording; full mixes; per-instrument and combined MIDI export | File drop or recording; full mixes; per-instrument and combined MIDI export |
-| Transcription model | Open MuScriptor research model | Audio-to-MIDI Pro production model |
+| Transcription model | MuScriptor or Dettato | Audio-to-MIDI Pro production model |
 
 Free does not mean unrestricted: MuScriptor's weights are **CC BY-NC 4.0 (non-commercial)**. You supply the hardware, disk space and electricity. This project does not claim the same transcription accuracy as Mirelo's production model. See [Requirements](#requirements) and [Limits](#limits) before installing, including the untested Windows support.
 
@@ -41,13 +41,15 @@ Comparison checked November 9, 2026 against Mirelo's [plugin announcement and FA
 DAW ── Audio2MIDI plugin (JUCE, C++) ──HTTP──▶ MuScriptor engine (Python, PyTorch) on 127.0.0.1:8722
 ```
 
-The model is a PyTorch transformer, so the plugin does not embed it. It starts the engine itself on the first transcription (`uv` installs a pinned `muscriptor==0.4.0` in an isolated Python 3.12 environment) and stops it when the last plugin instance closes. The engine also exits on its own if the DAW crashes. An engine that is already running on port 8722 is reused. Switching the model size restarts an engine the plugin started, once no transcription is running; an engine started by another program keeps the model it has.
+MuScriptor is a PyTorch transformer, so the plugin does not embed it. It starts the engine itself on the first transcription (`uv` installs a pinned `muscriptor==0.4.0` in an isolated Python 3.12 environment) and stops it when the last plugin instance closes. The engine also exits on its own if the DAW crashes. An engine that is already running on port 8722 is reused. Switching the model size restarts an engine the plugin started, once no transcription is running; an engine started by another program keeps the model it has.
+
+Dettato runs in a separate local Python process for each transcription via `uvx` and `dettato==2.0.1`. Its public weights download on first use. It returns performance MIDI when processing finishes. Its 120 BPM file tempo is a time base, not an estimate of your song’s tempo. Use **BPM** and **Downbeat (s)** for grid alignment. Use audio sampled at 40 kHz or higher for drum detection.
 
 ## Requirements
 
 - macOS 11+ (Apple Silicon or Intel) or Windows 10+ x64
 - [uv](https://docs.astral.sh/uv/getting-started/installation/)
-- A free Hugging Face account. The model weights are gated under CC BY-NC 4.0:
+- **MuScriptor only:** a free Hugging Face account. The model weights are gated under CC BY-NC 4.0:
   1. Accept the licence at [MuScriptor/muscriptor-medium](https://huggingface.co/MuScriptor/muscriptor-medium), and at [muscriptor-small](https://huggingface.co/MuScriptor/muscriptor-small) or [muscriptor-large](https://huggingface.co/MuScriptor/muscriptor-large) to use those sizes.
   2. Run `uvx hf auth login` once.
 - About 2 GB of disk space for PyTorch and the medium weights, which download on the first run. The small model adds about 0.4 GB, the large one about 5.5 GB.
@@ -74,22 +76,22 @@ JUCE 9.0.5 is fetched by CMake. The VST3 and AU are copied to `~/Library/Audio/P
 
 1. Insert **Audio2MIDI** on an audio track.
 2. Drop an audio file (wav, aiff, flac, mp3, ogg) on the plugin, click the drop area or **Choose file**, or press **Record** and play the track.
-3. Optional: limit **Instruments** to the parts you expect. The default detects them automatically.
+3. Select **MuScriptor** (default) or **Dettato** next to the theme menu. The choice is saved per project. Both engines support preview, velocity estimation, manual alignment and dragging MIDI into FL Studio. Dettato detects all parts automatically. With MuScriptor, optionally limit **Instruments** to the parts you expect. The default detects them automatically.
    Pick the **model** size: **Medium** is the default, **Small** is faster, **Large** is more accurate but slower and needs more memory. Each size downloads its weights on first use.
-4. Press **Transcribe**. The notes appear in the piano roll while the song is transcribed. The first run takes a few minutes while the engine and weights download.
+4. Press **Transcribe**. MuScriptor streams notes into the piano roll. Dettato shows them when the job finishes. The first run takes a few minutes while the engine and weights download.
 5. Select a part and press **Play** to hear it. The preview plays through the track: the slider mixes the original audio with the MIDI, played by macOS's built-in General MIDI sounds. Click the piano roll to jump, and drag the window's corner to enlarge it. Some DAWs, such as Logic Pro, only run a track's plugins while the transport plays; the plugin tells you when that is the case.
 6. Turn on **Align to beats** to snap every note to the detected beat grid. Leave it off to keep the performance as played.
-7. **Estimated velocity** (on by default) gives each note a velocity from how strongly it starts in the audio, compared with the other notes of its instrument. Turn it off for the engine's fixed velocity of 100. Both versions are kept, so you can switch at any time. See [Velocity estimates](#velocity-estimates) for what it can and cannot tell.
+7. **Estimated velocity** (on by default) gives each note a velocity from how strongly it starts in the audio, compared with the other notes of its instrument. Turn it off for the original engine velocities. Both versions are kept, so you can switch at any time. See [Velocity estimates](#velocity-estimates) for what it can and cannot tell.
 8. Drag **All parts** or a single instrument into your DAW. **Show files** opens the MIDI files.
 9. Pick a theme in the top-right menu: **Default** or **Graphite**, a near-black look with outlined controls. The choice applies to every instance.
 
 The plugin shows its interface in your macOS system language: English, German, Spanish or French. Other languages fall back to English.
 
-The MIDI files carry the detected tempo and meter, so they land on the grid. To put the first downbeat on a bar line, the engine starts the MIDI later than the audio, usually by less than a bar. The plugin's preview compensates for that, so it plays in time with the audio. The result is saved with your project and comes back when you reopen it.
+MuScriptor MIDI files carry the detected tempo and meter, so they land on the grid. To put the first downbeat on a bar line, the engine starts the MIDI later than the audio, usually by less than a bar. The plugin's preview compensates for that, so it plays in time with the audio. The result is saved with your project and comes back when you reopen it.
 
 ### Correcting a result
 
-Select **Electric bass** and click **Retry selected** to run MuScriptor on the same full recording with only that instrument allowed. From **All parts**, **Retry part...** lists replacements and **Add instrument** lists missing groups. Acoustic and electric bass are independent choices. Conditioning can assign other sounds to the requested instrument. It does not isolate a stem. A missing source, ambiguous duplicate track or unsupported group prevents a direct retry. Cancel, an empty response or an incompatible result leaves the previous files selected. The main **Transcribe** button still starts a fresh full pass.
+For a MuScriptor result with MuScriptor selected, select **Electric bass** and click **Retry selected** to run MuScriptor on the same full recording with only that instrument allowed. From **All parts**, **Retry part...** lists replacements and **Add instrument** lists missing groups. Acoustic and electric bass are independent choices. Conditioning can assign other sounds to the requested instrument. It does not isolate a stem. A missing source, ambiguous duplicate track or unsupported group prevents a direct retry. Cancel, an empty response or an incompatible result leaves the previous files selected. The main **Transcribe** button still starts a fresh full pass.
 
 Below the playback controls, enter **BPM** (20–400) and **Downbeat (s)** (seconds from audio sample zero, including any leading silence). For example, enter 128 and 0.36 if the first bar starts 360 ms into the recording. **Apply** enables alignment and builds a constant grid locally from the saved performance MIDI. You can use a decimal point or comma. Invalid entries, times beyond the available recording or 24 hours, and unsupported meters leave the result unchanged.
 
@@ -105,9 +107,9 @@ For each note it measures the level of the note's own partials (its fundamental 
 
 It is an estimate of relative dynamics, not the velocity that was played:
 
-- Drums keep velocity 100.
+- Drums keep the engine velocity (100 with MuScriptor).
 - A note gets its instrument's typical velocity (80) when it can't be measured on its own: its fundamental coincides with another note sounding at the same time (octaves, unisons across instruments), it is silent or far quieter than the rest of the mix, or another note of the same pitch on the same instrument starts less than about 60 ms before or 25 ms after it.
-- An instrument with fewer than four measurable notes keeps velocity 100.
+- An instrument with fewer than four measurable notes keeps the original engine velocity.
 - A note whose pitch is still ringing from an earlier, similar or louder note gets at most the typical velocity: the ringing adds to what is measured, so it can come out louder than played, but never louder than typical. Fast repeated notes on sustaining instruments are often affected.
 - In dense mixes, broadband sounds (drums, distortion, noise) and other instruments' overtones add to a note's measurement.
 - Timing comes from the transcription, so notes whose detected onset is off by more than about 20 ms are measured at the wrong moment.
@@ -117,6 +119,7 @@ It is an estimate of relative dynamics, not the velocity that was played:
 
 ```bash
 ctest --test-dir build                                    # unit tests and translation table check
+build/Audio2MidiTests_artefacts/Release/Audio2MidiTests --dettato song.mp3
 build/Audio2MidiTests_artefacts/Release/Audio2MidiTests --e2e song.mp3 [--model small] [drums electric_bass]
 build/Audio2MidiTests_artefacts/Release/Audio2MidiTests --velocity-bench song.mp3   # times the velocity estimate on real audio
 pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Audio2MIDI.vst3
@@ -139,7 +142,7 @@ build/ResultTests build/fixtures/edm-reference.wav electric_bass
 build/ResultTests build/fixtures/4-flute-over-pad.wav flutes
 ```
 
-These runs check cancellation, part replacement, grid reset, project restore and preview/export agreement. The generated truth JSON describes the input composition. The tests do not score model accuracy. The separate `--e2e` check can fail on the flute mix even on v1.2.0 when the detected alignment leaves notes off the tested subdivisions.
+These runs check cancellation, part replacement, grid reset, project restore and preview/export agreement. The generated truth JSON describes the input composition. For Dettato, run `build/ResultTests edm-reference.wav dettato` to check velocity estimates, the manual grid, DAW export files and project recall. To score either engine’s raw **All parts** file, use `uv run --with pretty-midi tests/score_transcription.py edm-reference.truth.json "All parts.mid" --duration 13`. The scorer also accepts a reference MIDI. It reports pitch/onset F1 within 50 ms, exact drum-key F1, and mean pitch-class Jaccard similarity over 50 ms frames with at least three reference pitch classes. Missing reference categories are reported as null. Use synchronized references. The separate `--e2e` check can fail on the flute mix even on v1.2.0 when the detected alignment leaves notes off the tested subdivisions.
 
 ## Limits
 
@@ -150,4 +153,4 @@ These runs check cancellation, part replacement, grid reset, project restore and
 
 ## License
 
-The plugin source is [AGPL-3.0](LICENSE), as required by JUCE's open-source licence. The MuScriptor model weights are CC BY-NC 4.0 and are downloaded at runtime, never bundled.
+The plugin source is [AGPL-3.0](LICENSE), as required by JUCE's open-source licence. The MuScriptor model weights are CC BY-NC 4.0 and are downloaded at runtime, never bundled. Dettato code and weights are [Apache-2.0](https://github.com/kobimusic/dettato/blob/main/LICENSE) and also downloaded at runtime.

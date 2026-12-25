@@ -55,6 +55,7 @@ struct Status
     juce::var detectedGrid; // SSE grid for retry exports. Void in legacy sessions.
     std::optional<Grid> manual;
     juce::MemoryBlock detectedMidi, detectedEstimate; // saved while manual is active
+    bool fromDettato = false;
     bool retrying = false;
     juce::String alignError;        // why alignedParts is empty
     juce::MemoryBlock midi, alignedMidi; // what the parts were split from, as the engine wrote them (velocity 100)
@@ -184,9 +185,11 @@ public:
     ~TranscriptionJob() override;
 
     void run() override;
+    bool useDettato = false; // set before startThread
     juce::var retryGrid; // set before startThread to export on the original timeline
 
 private:
+    juce::Result transcribeDettato (StreamState&);
     juce::Result transcribe (StreamState&);
     juce::Result align (const StreamState&, juce::MemoryBlock& aligned, bool quantize = true);
     /** Makes `stream` the one the destructor cancels; false when the job is already cancelled. */

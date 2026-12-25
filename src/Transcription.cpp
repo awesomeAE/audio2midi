@@ -1043,7 +1043,8 @@ juce::Result Engine::ensureRunning (juce::Thread& caller, const juce::String& mo
     return juce::Result::ok();
 }
 
-juce::Result Engine::launch (juce::Thread& caller, const juce::String& model, const std::function<void (const juce::String&)>& report)
+static juce::Result resolvePython (juce::Thread& caller, const juce::String& package, juce::File& python,
+                                   const std::function<void (const juce::String&)>& report)
 {
     const auto uvx = findUvx();
 
@@ -1057,7 +1058,7 @@ juce::Result Engine::launch (juce::Thread& caller, const juce::String& model, co
     juce::ChildProcess installer;
 
     if (! installer.start (juce::StringArray { uvx.getFullPathName(), "--quiet", "--python", "3.12",
-                                               "--from", juce::String ("muscriptor==") + engineVersion,
+                                               "--from", package,
                                                "python", "-I", "-X", "utf8", "-c", "import sys; print(sys.executable)" }))
         return fail (TRANS ("Could not run %path%").replace ("%path%", uvx.getFullPathName()));
 
@@ -1078,7 +1079,6 @@ juce::Result Engine::launch (juce::Thread& caller, const juce::String& model, co
     }
 
     drain.join();
-    juce::File python;
 
     for (const auto& line : juce::StringArray::fromLines (installOutput))
         if (const auto path = line.trim(); juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile())
@@ -1086,6 +1086,15 @@ juce::Result Engine::launch (juce::Thread& caller, const juce::String& model, co
 
     if (installer.getExitCode() != 0 || python == juce::File())
         return fail (TRANS ("Installing the transcription engine failed.") + "\n\n" + installOutput.trim());
+
+    return juce::Result::ok();
+}
+
+juce::Result Engine::launch (juce::Thread& caller, const juce::String& model, const std::function<void (const juce::String&)>& report)
+{
+    juce::File python;
+    if (auto resolved = resolvePython (caller, juce::String ("muscriptor==") + engineVersion, python, report); resolved.failed())
+        return resolved;
 
     report (TRANS ("Starting the transcription engine."));
     server = std::make_unique<juce::ChildProcess>();
@@ -1182,7 +1191,7 @@ void TranscriptionJob::run()
 {
     publish (Status::Stage::startingEngine, TRANS ("Starting the transcription engine."), -1.0);
 
-    const auto ready = engine.ensureRunning (*this, model, [this] (const juce::String& message)
+    const auto ready = useDettato ? juce::Result::ok() : engine.ensureRunning (*this, model, [this] (const juce::String& message)
     {
         publish (Status::Stage::startingEngine, message, -1.0);
     });
@@ -1195,15 +1204,16 @@ void TranscriptionJob::run()
         return;
     }
 
-    const juce::ScopeGuard released { [this] { engine.release(); } };
+    const juce::ScopeGuard released { [this] { if (! useDettato) engine.release(); } };
 
     if (threadShouldExit())
         return;
 
-    publish (Status::Stage::transcribing, TRANS ("Transcribing"), 0.0);
+    if (! useDettato)
+        publish (Status::Stage::transcribing, TRANS ("Transcribing"), 0.0);
     StreamState state;
 
-    if (const auto result = transcribe (state); result.failed())
+    if (const auto result = useDettato ? transcribeDettato (state) : transcribe (state); result.failed())
     {
         if (! threadShouldExit())
             publish (Status::Stage::failed, result.getErrorMessage(), 0.0, (int) state.notes.size());
@@ -1212,6 +1222,7 @@ void TranscriptionJob::run()
     }
 
     Status result;
+    result.fromDettato = useDettato;
     result.midi = *state.midi;
     // Conditioning changes onset-delay and subdivision detection. Re-export both
     // versions against the first pass, without changing its conductor track.
@@ -1241,6 +1252,53 @@ void TranscriptionJob::run()
 
     if (! threadShouldExit())
         publish (finishedStatus (std::move (result), outputDir, audio.getFileNameWithoutExtension()));
+}
+
+juce::Result TranscriptionJob::transcribeDettato (StreamState& state)
+{
+    juce::File python;
+    auto resolved = resolvePython (*this, "dettato==2.0.1", python, [this] (const juce::String& message)
+    {
+        publish (Status::Stage::startingEngine, message, -1.0);
+    });
+    if (resolved.failed())
+        return resolved;
+
+    if (! outputDir.createDirectory())
+        return fail (TRANS ("Could not create %path%").replace ("%path%", outputDir.getFullPathName()));
+
+    // One isolated process per job. Pass paths as arguments, never as Python source.
+    const juce::TemporaryFile midi (outputDir.getChildFile ("performance.mid"));
+    const auto script = "import sys; from dettato.pipeline import Dettato; "
+                        "Dettato.from_pretrained().transcribe(sys.argv[1]).save_midi(sys.argv[2])";
+    juce::ChildProcess child;
+    publish (Status::Stage::transcribing, TRANS ("Transcribing"), -1.0);
+    if (! child.start (juce::StringArray { python.getFullPathName(), "-I", "-X", "utf8", "-c", script,
+                                           audio.getFullPathName(), midi.getFile().getFullPathName() }))
+        return fail (TRANS ("Could not start %path%").replace ("%path%", python.getFullPathName()));
+
+    juce::String details;
+    std::thread drain ([&] { details = child.readAllProcessOutput(); });
+    while (child.isRunning())
+    {
+        if (threadShouldExit())
+        {
+            child.kill();
+            drain.join();
+            return fail (TRANS ("Cancelled."));
+        }
+        child.waitForProcessToFinish (200);
+    }
+    drain.join();
+
+    juce::MidiFile file;
+    if (child.getExitCode() != 0 || ! midi.getFile().loadFileAsData (state.midi.emplace())
+        || ! readScore (*state.midi, file))
+        return fail (TRANS ("Transcription failed") + "\n" + details.getLastCharacters (1500).trim());
+
+    file.convertTimestampTicksToSeconds();
+    state.notes = midiNotes (file);
+    return juce::Result::ok();
 }
 
 juce::Result TranscriptionJob::transcribe (StreamState& state)

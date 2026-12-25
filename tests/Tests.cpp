@@ -636,7 +636,7 @@ StreamTest streamTest;
 VelocityEstimateTest velocityEstimateTest;
 WithVelocitiesTest withVelocitiesTest;
 
-int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, const juce::String& model)
+int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, const juce::String& model, bool dettato)
 {
     juce::SharedResourcePointer<a2m::Engine> engine;
     const auto outputDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Audio2MidiE2E-" + juce::Uuid().toString());
@@ -665,6 +665,7 @@ int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, 
                 finished.signal();
         });
 
+        job.useDettato = dettato;
         job.startThread();
         finished.wait (30 * 60 * 1000);
     }
@@ -688,6 +689,19 @@ int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, 
         ok = ok && notes == part.notes && notes > 0;
         std::cout << "  " << part.name << ": " << part.notes << " notes -> " << part.file.getFullPathName()
                   << (notes == part.notes ? "" : "  (MISMATCH: file has " + juce::String (notes) + ")") << std::endl;
+    }
+
+    if (dettato)
+    {
+        auto file = readMidi (last.midi);
+        file.convertTimestampTicksToSeconds();
+        auto notes = a2m::midiNotes (file);
+        a2m::estimateVelocities (audio, notes);
+        ok = ok && last.fromDettato && last.alignedMidi.isEmpty() && a2m::completeResult (last)
+             && last.estimatedMidi == a2m::withVelocities (last.midi, notes, 0)
+             && a2m::setGrid (last, a2m::Grid { 126, 0.36 }) && ! last.alignedMidi.isEmpty();
+        std::cout << (ok ? "PASS" : "FAIL") << std::endl;
+        return ok ? 0 : 1;
     }
 
     // The roll must not jump or recolour when the result replaces the streamed notes: same notes,
@@ -897,7 +911,7 @@ int runEndToEnd (const juce::File& audio, const juce::StringArray& instruments, 
 
 int main (int argc, char* argv[])
 {
-    if (argc >= 3 && juce::String (argv[1]) == "--e2e")
+    if (argc >= 3 && (juce::String (argv[1]) == "--e2e" || juce::String (argv[1]) == "--dettato"))
     {
         juce::StringArray instruments;
         juce::String model = a2m::defaultModel;
@@ -908,7 +922,7 @@ int main (int argc, char* argv[])
             else
                 instruments.add (argv[i]);
 
-        return runEndToEnd (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), instruments, model);
+        return runEndToEnd (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), instruments, model, juce::String (argv[1]) == "--dettato");
     }
 
     // Times the estimate on real audio with a dense made-up part: eight notes a second on two instruments.

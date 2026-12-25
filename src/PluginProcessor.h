@@ -68,6 +68,7 @@ public:
 
     juce::StringArray getInstruments() const;
     void setInstruments (const juce::StringArray&); // empty: let the model decide
+    std::atomic<bool> useDettato { false };
     std::atomic<int> model { a2m::modelNames().indexOf (a2m::defaultModel) }; // index into a2m::modelNames()
     std::atomic<bool> alignToBeats { false };
     std::atomic<bool> estimatedVelocity { true }; // false: the engine's fixed velocity 100

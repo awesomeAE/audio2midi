@@ -201,6 +201,17 @@ Audio2MidiEditor::Audio2MidiEditor (Audio2MidiProcessor& p)
     };
     playButton.onClick = [this] { audioProcessor.isPreviewing() ? audioProcessor.stopPreview() : audioProcessor.startPreview(); };
 
+    engineBox.addItem ("MuScriptor", 1);
+    engineBox.addItem ("Dettato", 2);
+    engineBox.setTitle (TRANS ("Transcription engine"));
+    engineBox.setTooltip (TRANS ("Dettato detects all parts automatically. Use the manual grid for beat alignment."));
+    engineBox.onChange = [this]
+    {
+        shownEngine = engineBox.getSelectedId();
+        audioProcessor.useDettato = shownEngine == 2;
+    };
+    addAndMakeVisible (engineBox);
+
     jassert (modelLabels.size() == a2m::modelNames().size());
     for (const auto& label : modelLabels)
         modelBox.addItem (TRANS (label), modelBox.getNumItems() + 1);
@@ -362,6 +373,8 @@ void Audio2MidiEditor::resized()
     auto area = getLocalBounds().reduced (16);
     titleArea = area.removeFromTop (28);
     themeBox.setBounds (titleArea.removeFromRight (116).withSizeKeepingCentre (116, 26));
+    titleArea.removeFromRight (8);
+    engineBox.setBounds (titleArea.removeFromRight (136).withSizeKeepingCentre (136, 26));
     area.removeFromTop (8);
     dropZone = area.removeFromTop (72);
     area.removeFromTop (12);
@@ -553,6 +566,12 @@ void Audio2MidiEditor::timerCallback()
     const auto selected = row > 0 && row < (int) status.parts.size();
     retryButton.setButtonText (selected ? TRANS ("Retry selected") : TRANS ("Retry part..."));
     const auto target = selected ? status.parts[(size_t) row].name.toLowerCase().replaceCharacter (' ', '_') : juce::String();
+    const bool dettato = audioProcessor.useDettato;
+    const int engineId = dettato ? 2 : 1;
+    if (engineId != shownEngine)
+        engineBox.setSelectedId (shownEngine = engineId, juce::dontSendNotification);
+    engineBox.setEnabled (! busy);
+    retryButton.setVisible (! dettato && ! status.fromDettato);
     retryButton.setEnabled (hasSource && (! selected || (a2m::instrumentNames().contains (target) && matchingParts (status, target) == 1)));
     retryButton.setTooltip (hasSource ? TRANS ("Transcribe one instrument from the full mix.") : TRANS ("Original audio unavailable."));
     progress = status.progress;
@@ -560,6 +579,8 @@ void Audio2MidiEditor::timerCallback()
     chooseButton.setEnabled (! busy && ! recording);
     recordButton.setEnabled (! busy);
     recordButton.setButtonText (recording ? TRANS ("Stop") : TRANS ("Record"));
+    instrumentsButton.setVisible (! dettato);
+    modelBox.setVisible (! dettato);
     instrumentsButton.setEnabled (! busy);
     modelBox.setEnabled (! busy);
 
@@ -593,10 +614,11 @@ void Audio2MidiEditor::timerCallback()
     velocityButton.setToggleState (audioProcessor.estimatedVelocity, juce::dontSendNotification);
     velocityButton.setTooltip (status.estimatedParts.empty() && ! status.parts.empty()
                                    ? TRANS ("This result has no velocity estimate, e.g. it was transcribed by an earlier version.")
-                                   : TRANS ("On: each note's velocity is estimated from how strongly it starts in the audio, relative to its instrument. Drums stay fixed. Off: every note has velocity 100."));
+                                   : TRANS ("Estimate dynamics from the audio. Drums keep their original velocity. Turn off to use the engine velocities."));
 
     const auto message = audioProcessor.isPreviewWaitingForHost()     ? TRANS ("Start playback in your DAW to hear the preview.")
                        : status.stage == a2m::Status::Stage::idle         ? notice
+                       : status.stage == a2m::Status::Stage::transcribing && dettato ? TRANS ("Transcribing")
                        : status.stage == a2m::Status::Stage::transcribing ? TRANS ("Transcribing, %notes% notes").replace ("%notes%", juce::String (status.notes))
                        : failed                                           ? TRANS ("Transcription failed")
                                                                           : status.message;
